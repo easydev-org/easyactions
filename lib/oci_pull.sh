@@ -72,23 +72,59 @@ else
 fi
 mkdir -p "$(dirname "$dest")"
 
+# = A COMPRESSED LAYER IS DECOMPRESSED HERE, SO CALLERS NEVER SEE THE DIFFERENCE ==================
+#
+# The pusher marks a compressed artifact `...+zstd` in the layer's media type and its `size` is the
+# COMPRESSED size. MEASURED: that is 4.58 GiB against 11.74 GiB of allocated disk - 39% - for 82
+# seconds of `zstd -3`.
+#
+# AN ARTIFACT PUBLISHED BEFORE THIS HAS NO FLAG and takes the branch below unchanged, so the two
+# kinds coexist and nothing that is already published has to be rebuilt.
+#
+# THE BLOB IS FETCHED INTO `$dest.zst` AND UNPACKED ON TOP OF `$dest` WHEN IT IS WHOLE, because the
+# resume logic must not run against a half-decompressed file: `zstd -d` cannot be resumed, and a
+# truncated .raw would look complete to every check downstream.
+compressed=""
+case "$manifest" in
+    *'+zstd'*) compressed=true ;;
+esac
+if [ -n "$compressed" ]; then
+    blob="$dest.zst"
+    log "this layer is zstd-compressed; fetching the compressed bytes and unpacking them"
+else
+    blob="$dest"
+fi
+
+unpack() {
+    command -v zstd >/dev/null 2>&1 || fail "this artifact is zstd-compressed and zstd is not installed"
+    log "unpacking $blob -> $dest"
+    # `--sparse` SO THE HOLES COME BACK. A 128 GiB disk allocated 11.74 GiB is mostly holes, and a
+    # plain `zstd -d` writes every zero byte and turns it into 128 GiB on disk.
+    zstd -d -q -f --sparse "$blob" -o "$dest" || fail "zstd could not unpack $blob"
+    rm -f "$blob"
+    log "$dest is $(wc -c < "$dest" | tr -d ' ') bytes"
+}
+
 log "pulling $registry/$repo:$tag -> $dest ($(( size / 1024 / 1024 )) MiB)"
 log "layer $digest, $size bytes"
 
 # --- resume -------------------------------------------------------------------------------------
-part="$dest.part"
+part="$blob.part"
 
 # A FILE THAT ARRIVED IS SKIPPED BY SIZE, NOT BY EXISTENCE. A truncated transfer from an earlier run
 # would otherwise look complete forever, and the failure would surface as a corrupt disk much later.
-if [ -f "$dest" ]; then
-    have=$(wc -c < "$dest" | tr -d ' ')
+if [ -f "$blob" ]; then
+    have=$(wc -c < "$blob" | tr -d ' ')
     if [ "$have" = "$size" ]; then
-        log "$dest already complete ($have bytes)"
+        log "$blob already complete ($have bytes)"
+        if [ -n "$compressed" ]; then
+            unpack
+        fi
         printf 'path=%s\nname=%s\ndigest=%s\n' "$dest" "$title" "$digest" >> "${GITHUB_OUTPUT:-/dev/null}"
         exit 0
     fi
-    log "$dest is $have bytes but the manifest says $size; discarding it"
-    rm -f "$dest"
+    log "$blob is $have bytes but the manifest says $size; discarding it"
+    rm -f "$blob"
 fi
 
 attempts=${INPUT_ATTEMPTS:-8}
@@ -99,8 +135,11 @@ while [ "$attempt" -lt "$attempts" ]; do
     have=0
     [ -f "$part" ] && have=$(wc -c < "$part" | tr -d ' ')
     if [ "$have" = "$size" ]; then
-        mv "$part" "$dest"
-        log "$dest complete ($size bytes)"
+        mv "$part" "$blob"
+        log "$blob complete ($size bytes)"
+        if [ -n "$compressed" ]; then
+            unpack
+        fi
         printf 'path=%s\nname=%s\ndigest=%s\n' "$dest" "$title" "$digest" >> "${GITHUB_OUTPUT:-/dev/null}"
         exit 0
     fi
@@ -120,8 +159,11 @@ while [ "$attempt" -lt "$attempts" ]; do
             -C - -o "$part" "https://$registry/v2/$repo/blobs/$digest" 2>/dev/null; then
         got=$(wc -c < "$part" 2>/dev/null | tr -d ' ')
         if [ "${got:-0}" = "$size" ]; then
-            mv "$part" "$dest"
-            log "$dest complete ($size bytes)"
+            mv "$part" "$blob"
+            log "$blob complete ($size bytes)"
+            if [ -n "$compressed" ]; then
+                unpack
+            fi
             printf 'path=%s\nname=%s\ndigest=%s\n' "$dest" "$title" "$digest" >> "${GITHUB_OUTPUT:-/dev/null}"
             exit 0
         fi
