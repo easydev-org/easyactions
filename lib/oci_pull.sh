@@ -89,7 +89,13 @@ case "$manifest" in
     *'+zstd'*) compressed=true ;;
 esac
 if [ -n "$compressed" ]; then
-    blob="$dest.zst"
+    # THE LAYER'S TITLE IS THE COMPRESSED FILE'S NAME, so `$dest` already ends in `.zst` - and
+    # appending another made every part file `....raw.zst.zst.part`. The blob is kept beside the
+    # destination under that same name, and the UNPACKED file takes the name without `.zst`.
+    case "$dest" in
+        *.zst) blob="$dest"; dest="${dest%.zst}" ;;
+        *)     blob="$dest.zst" ;;
+    esac
     log "this layer is zstd-compressed; fetching the compressed bytes and unpacking them"
 else
     blob="$dest"
