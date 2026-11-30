@@ -46,6 +46,14 @@ size=$(wc -c < "$path" | tr -d ' ')
 # THE MEDIA TYPE CARRIES THE FLAG so a puller knows without guessing: a compressed artifact says
 # `+zstd` in its layer type and its size is the COMPRESSED size. An artifact published before this
 # change has no such flag and is pulled exactly as it was - the two coexist.
+# READ HERE, BEFORE ITS FIRST USE: `set -u` is at line 15, so a variable named lower down is a
+# CRASH rather than an empty value - MEASURED on run 46347155215, where `compress` was used
+# before it was assigned and the publish died with `compress: parameter not set` AFTER the
+# walkthrough had succeeded and the disk was ready.
+compress=${INPUT_COMPRESS:-}
+# AND THE MEDIA TYPE IS READ HERE FOR THE SAME REASON: the compression block below APPENDS
+# `+zstd` to it, so it must exist before that line is reached.
+media_type=${INPUT_MEDIA_TYPE:-application/vnd.easydev.artifact}
 compressed=''
 if [ "$compress" = "zstd" ]; then
     command -v zstd >/dev/null 2>&1 || fail "compress: zstd was asked for and is not installed"
@@ -69,13 +77,11 @@ kind=${INPUT_KIND:-}
 stamp=${INPUT_STAMP:-true}
 registry=${INPUT_REGISTRY:-ghcr.io}
 repo=${INPUT_REPOSITORY:-${GITHUB_REPOSITORY:-}}
-media_type=${INPUT_MEDIA_TYPE:-application/vnd.easydev.artifact}
 annotations=${INPUT_ANNOTATIONS:-}
 token=${INPUT_TOKEN:-${GITHUB_TOKEN:-}}
 distinct_from=${INPUT_DISTINCT_FROM:-}
 distinct_digest=${INPUT_DISTINCT_DIGEST:-}
 check_name=${INPUT_CHECK_NAME:-oci-push}
-compress=${INPUT_COMPRESS:-}
 
 [ -n "$repo" ] || fail "repository is required when GITHUB_REPOSITORY is not set"
 repo=$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')
