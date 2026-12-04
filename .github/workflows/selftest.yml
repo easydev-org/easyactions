@@ -82,6 +82,53 @@ jobs:
           fi
           echo "log-stream propagated the exit code, as it should"
 
+  control:
+    # THE LIVE CONSOLE, TESTED AGAINST THE REAL RELAY. The runner side runs in the background; the
+    # operator side (control_cli.py) sends a command and we assert its output. That exercises the whole
+    # path - public wss -> edge -> relay -> forwarded frame -> executed -> streamed back - which is the
+    # only thing this action exists to do. SKIPPED when the relay secrets are not configured, so a fork
+    # without them still runs the rest of selftest.
+    if: ${{ secrets.CONTROL_RELAY_TOKEN != '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: attach the console in the background
+        id: console
+        run: |
+          set -euo pipefail
+          export CONTROL_SESSION="selftest-${{ github.run_id }}-${{ github.run_attempt }}"
+          echo "session=$CONTROL_SESSION" >> "$GITHUB_OUTPUT"
+          # run the action's OWN runner script, the same file the action execs
+          nohup python3 ./control/lib/control_ws.py \
+            "wss://action-relay.develop.example.com/ws" "${{ secrets.CONTROL_RELAY_TOKEN }}" \
+            > console.log 2>&1 &
+          echo $! > console.pid
+          sleep 3
+
+      - name: run a command through the relay and check its output
+        env:
+          CONTROL_RELAY_TOKEN: ${{ secrets.CONTROL_RELAY_TOKEN }}
+        run: |
+          set -euo pipefail
+          session="${{ steps.console.outputs.session }}"
+          out=$(python3 ./control/lib/control_cli.py \
+            --url "wss://action-relay.develop.example.com/ws" \
+            --token "$CONTROL_RELAY_TOKEN" --session "$session" \
+            --exec "echo CONTROL_SELFTEST_OK; uname -s" 2>&1)
+          echo "$out"
+          if ! grep -q "CONTROL_SELFTEST_OK" <<<"$out"; then
+            echo "the operator's command did not reach the runner"; cat console.log; exit 1
+          fi
+          if ! grep -q "Linux" <<<"$out"; then
+            echo "the command did not run on the runner"; cat console.log; exit 1
+          fi
+          echo "control relayed a command in and its output back, as it should"
+
+      - name: detach
+        if: always()
+        run: kill "$(cat console.pid)" 2>/dev/null || true
+
   oci-roundtrip:
     runs-on: ubuntu-24.04
     permissions:

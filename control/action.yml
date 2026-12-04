@@ -1,0 +1,86 @@
+name: 'Live control console for a running job'
+description: >-
+  Open a live, two-way channel INTO a running Actions job, so an operator outside GitHub can run
+  arbitrary commands in it and see the output immediately - instead of only running steps that were
+  written before the job started.
+author: easydev-org
+branding:
+  icon: terminal
+  color: purple
+
+# = HOW THIS WORKS ==========================================================================
+#
+# A runner usually cannot be dialled from outside: it sits behind the runner service with no stable
+# inbound address. But it CAN dial out. This action connects OUT to a relay over a WebSocket (the
+# relay is a small service in a Kubernetes namespace, published as `<name>.<ns>.example.com`), and then
+# executes whatever command frames the operator sends down that socket, streaming each result back.
+#
+# The relay, its image and its deployment live in the `action-relay` repo. This action is only the
+# RUNNER side. The operator side is any WebSocket client that joins the same session - a script, a
+# small TUI, or a person's terminal.
+#
+# = WHY A WHOLE STEP, AND WHY IT HAS TO BLOCK ===============================================
+#
+# The channel is only open while THIS step runs. So the step stays in the loop until one of:
+#   * the operator sends {"type":"bye"}, or the relay closes the socket;
+#   * `max-seconds` elapses (a safety cap so a forgotten console cannot hold a job forever);
+#   * the job is cancelled (the runner signals the step; the socket closes and the loop ends).
+# Put it EARLY in the job (before the slow work) so the operator has a console the whole time.
+
+inputs:
+  relay-url:
+    description: >-
+      The relay's WebSocket base URL, e.g. wss://action-relay.develop.example.com/ws . The action
+      appends `?role=runner&session=<session>`.
+    required: true
+  token:
+    description: >-
+      The relay's shared token. Pass a repository secret. Without it the relay would accept a
+      connection from anyone who knows the URL, so the relay refuses a connection with no/wrong token.
+    required: true
+  session:
+    description: >-
+      The session id the operator joins. Defaults to `${{ github.run_id }}-${{ github.run_attempt }}`,
+      which is unique per run and enumerable from the Actions UI. The operator must use the SAME id.
+    required: false
+    default: ''
+  max-seconds:
+    description: >-
+      Hard cap on how long the console may stay open. A forgotten session ends here rather than
+      holding a runner until the job timeout. 0 means the job timeout is the only cap (not advised).
+    required: false
+    default: '3600'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: attach the live control console
+      shell: bash
+      env:
+        CONTROL_RELAY_URL: ${{ inputs.relay-url }}
+        CONTROL_TOKEN: ${{ inputs.token }}
+        CONTROL_SESSION: ${{ inputs.session }}
+        CONTROL_MAX_SECONDS: ${{ inputs.max-seconds }}
+        CONTROL_DEFAULT_SESSION: ${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        set -euo pipefail
+        # THE SESSION DEFAULTS TO THE RUN ID, which the operator can read from the run's URL.
+        session="${CONTROL_SESSION:-$CONTROL_DEFAULT_SESSION}"
+        export CONTROL_SESSION="$session"
+
+        script="$GITHUB_ACTION_PATH/lib/control_ws.py"
+        if [ ! -f "$script" ]; then
+          echo "control: $script is missing from the action checkout" >&2
+          exit 2
+        fi
+
+        echo "control: session=$session relay=$CONTROL_RELAY_URL"
+
+        # A HARD CAP VIA `timeout`, SO A FORGOTTEN CONSOLE CANNOT HOLD THE JOB. `timeout` sends TERM to
+        # the python, whose finally clause sends `bye`; the socket close ends the operator's side too.
+        if [ "${CONTROL_MAX_SECONDS:-0}" -gt 0 ]; then
+          exec timeout --signal=TERM --kill-after=20s "${CONTROL_MAX_SECONDS}s" \
+            python3 "$script" "$CONTROL_RELAY_URL" "$CONTROL_TOKEN"
+        else
+          exec python3 "$script" "$CONTROL_RELAY_URL" "$CONTROL_TOKEN"
+        fi
