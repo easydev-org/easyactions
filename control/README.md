@@ -33,32 +33,15 @@ job to wait for the operator.
   keeps it.
 - **Stop early**: dispatch the same workflow and call the action with `stop: "true"`.
 
-## Binding a service to a public name (optional)
+## What this repo provides, and what it does not
 
-The same channel can publish a service running inside the job at a public hostname. You are given the
-base (the same cftunnel address's host family); ask the operator for a name.
+This repository is the **runner side only**: the `control` action, which connects a job to the relay and
+runs the commands it is sent. It has **no token input** and connects unauthenticated - whoever runs that
+workflow could otherwise extract a token and act as the operator.
 
-```sh
-# inside the job: bind localhost:8080 under a name you were assigned
-python3 control/lib/serve_ws.py "$CONTROL_RELAY_URL" "$CONTROL_RELAY_TOKEN" <name> http://localhost:8080
-```
-
-## The runner-side action takes NO secret
-
-The `control` **action** runs on the side that is *driven*, so it must never hold a token: whoever runs
-that workflow could otherwise extract it and act as an operator. The action has **no token input** and
-connects to the relay unauthenticated (the relay admits a runner without one). A job only needs the
-**address** and a **name**.
-
-| | token |
-|---|---|
-| the `control` **action** (runner side) | **never** - it has no token input at all |
-| the **operator** CLI (`control_cli.py`) | required - it sends the commands |
-| `serve_ws.py` (proxy binder) | required - publishing a public name is privileged |
-
-So an adopting repository needs only the **cftunnel address** (a secret) and a **name**; the operator
-token never leaves the operator.
-
+The tools that **operate** the relay - the operator CLI that sends commands, and the proxy binder that
+publishes a job's service under a public name - are not here. They require the token and live with
+whoever runs the relay, because holding them is holding control.
 
 ## Requirements and design
 
