@@ -12,7 +12,7 @@ Reusable GitHub Actions for this organisation. Each directory is one action, use
 |---|---|
 | [`log-stream`](log-stream/) | Runs a command and publishes its output to a check run while it runs, so a build can be followed live instead of after it finishes. Also the one place a cancel is turned into a real process-tree kill. |
 | [`runner-check`](runner-check/) | Asserts `/dev/kvm` can be opened and that the job has the disk it declared, freeing the hosted toolchains first when it does not. Replaces twenty-six copies of the same two commands. |
-| [`control`](control/) | Opens a live two-way channel INTO a running job (via a WebSocket relay), so an operator outside GitHub can run arbitrary commands in it and see the output immediately - not only run the steps that were written before the job started. |
+| [`control`](control/) | Opens a live two-way channel INTO a running job (via a WebSocket relay), so an operator outside GitHub can run arbitrary commands in it and see the output immediately - not only run the steps that were written before the job started. The same relay can also bind a service running inside the job to a public subdomain (`serve_ws.py`). |
 
 Both are exercised by [`selftest.yml`](.github/workflows/selftest.yml) on every push - the
 failure paths included, because an action whose refusal has never been executed is an action
