@@ -122,8 +122,8 @@ jobs:
           echo "ordinary work runs here; the agent is in the background"
           sleep 1
           # the agent process must still be alive AFTER this step started, i.e. it survived step 1
-          pidfile="${RUNNER_TEMP:-/tmp}/control-agent.pid"
-          test -f "$pidfile" || { echo "no pidfile"; exit 1; }
+          pidfile="${RUNNER_TEMP:-/tmp}/control-agent-selftest-$(echo '${{ github.run_id }}-${{ github.run_attempt }}' | tr -c 'a-zA-Z0-9._-' '_').pid"
+          test -f "$pidfile" || { echo "no pidfile at $pidfile"; ls "${RUNNER_TEMP:-/tmp}"/control-agent* || true; exit 1; }
           kill -0 "$(cat "$pidfile")" && echo "agent is alive between steps" || { echo "agent died"; exit 1; }
 
       - name: step 3 - drive the job from outside, through the relay
@@ -154,9 +154,9 @@ jobs:
           name: selftest-${{ github.run_id }}-${{ github.run_attempt }}
 
   control-name-holder:
-    # HOLDS a name on a real runner, so another JOB can try to take it. Two control steps in ONE job
-    # share a pidfile and are "already running" (correct, but not a clash test); a clash is between two
-    # different runners, which is two jobs.
+    # HOLDS a name on one runner while ANOTHER runner (control-name-taken) tries to take it. The two are
+    # PARALLEL jobs (no `needs`), because a `needs` would wait for the holder to FINISH - and finishing
+    # tears down its runner, which frees the name. They must be alive at the SAME time on different VMs.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -164,20 +164,20 @@ jobs:
         id: cfg
         env: { CONTROL_RELAY_TOKEN: "${{ secrets.CONTROL_RELAY_TOKEN }}" }
         run: '[ -n "${CONTROL_RELAY_TOKEN:-}" ] && echo skip=false >> "$GITHUB_OUTPUT" || echo skip=true >> "$GITHUB_OUTPUT"'
-      - name: hold the name for 40s
+      - name: hold the name
         if: steps.cfg.outputs.skip == 'false'
         uses: ./control
         with:
           relay-url: wss://relay.example.com/ws
           name: taken-${{ github.run_id }}
-          max-seconds: "40"
-      - name: keep this job alive while the name is held
+          max-seconds: "90"
+      - name: keep this runner alive so the name stays held
         if: steps.cfg.outputs.skip == 'false'
-        run: sleep 25
+        run: sleep 60
 
   control-name-taken:
-    # A DIFFERENT runner (this job) tries to claim the name the holder job owns, and MUST fail.
-    needs: control-name-holder
+    # PARALLEL with the holder. Sleeps long enough for the holder to have claimed the name, then tries to
+    # claim it from a DIFFERENT runner and MUST fail.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -185,8 +185,9 @@ jobs:
         id: cfg
         env: { CONTROL_RELAY_TOKEN: "${{ secrets.CONTROL_RELAY_TOKEN }}" }
         run: '[ -n "${CONTROL_RELAY_TOKEN:-}" ] && echo skip=false >> "$GITHUB_OUTPUT" || echo skip=true >> "$GITHUB_OUTPUT"'
-      # the holder's agent has a 40s cap and its job lives 25s; by the time this runs the holder may
-      # still be alive. A short delay keeps them overlapping.
+      - name: wait for the holder to claim the name
+        if: steps.cfg.outputs.skip == 'false'
+        run: sleep 20
       - name: take the same name from a different runner, and must FAIL
         if: steps.cfg.outputs.skip == 'false'
         id: clash
