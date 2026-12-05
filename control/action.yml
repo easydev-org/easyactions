@@ -1,62 +1,79 @@
 name: 'Live control console for a running job'
 description: >-
-  Open a live, two-way channel INTO a running Actions job, so an operator outside GitHub can run
-  arbitrary commands in it and see the output immediately - instead of only running steps that were
-  written before the job started.
+  Start a background agent that opens a live, two-way channel INTO this job, so an operator outside
+  GitHub can run arbitrary commands in it for the rest of the job. The step RETURNS IMMEDIATELY; the
+  agent keeps running in the background across the job's later steps.
 author: easydev-org
 branding:
   icon: terminal
   color: purple
 
-# = HOW THIS WORKS ==========================================================================
+# = DAEMON MODE ONLY ========================================================================
 #
-# A runner usually cannot be dialled from outside: it sits behind the runner service with no stable
-# inbound address. But it CAN dial out. This action connects OUT to a relay over a WebSocket (the
-# relay is a small service in a Kubernetes namespace, published as `<name>.<ns>.example.com`), and then
-# executes whatever command frames the operator sends down that socket, streaming each result back.
+# This action starts the agent DETACHED and returns at once. The point is a console that is alive for
+# the WHOLE JOB - from this step until the job ends - WHILE the job's own steps keep running. A console
+# that blocked its step would only live as long as that step, and would stop the job from doing work.
 #
-# The relay, its image and its deployment live in the `action-relay` repo. This action is only the
-# RUNNER side. The operator side is any WebSocket client that joins the same session - a script, a
-# small TUI, or a person's terminal.
+# If you WANT the job to sit still while an operator works, add a `sleep` step after this one:
 #
-# = WHY A WHOLE STEP, AND WHY IT HAS TO BLOCK ===============================================
+#     - uses: easydev-org/easyactions/control@main
+#       with: { relay-url: ..., token: ${{ secrets.CONTROL_RELAY_TOKEN }} }
+#     - run: sleep 3600        # hold the job open; the agent is already running in the background
 #
-# The channel is only open while THIS step runs. So the step stays in the loop until one of:
-#   * the operator sends {"type":"bye"}, or the relay closes the socket;
-#   * `max-seconds` elapses (a safety cap so a forgotten console cannot hold a job forever);
-#   * the job is cancelled (the runner signals the step; the socket closes and the loop ends).
-# Put it EARLY in the job (before the slow work) so the operator has a console the whole time.
+# = HOW "DAEMON" IS ACHIEVED ===============================================================
+#
+# `setsid ... &` puts the agent in its OWN session, so the step's process-group teardown does not
+# reach it (MEASURED: a `setsid sleep` survives to later steps; a bare `cmd &` does not). `timeout`
+# wraps it so a forgotten console still ends at max-seconds. `disown` keeps the shell from waiting.
+#
+# = STOPPING ===============================================================================
+#
+# Job end tears down the runner and the agent with it. To stop it EARLY (a long job, a sensitive tail),
+# call the same action nowhere and instead run the stop recipe it leaves behind:
+#
+#     - uses: easydev-org/easyactions/control@main
+#       with: { ..., stop: "true" }
+#
+# = WHERE THE AGENT RUNS ===================================================================
+#
+# On THIS runner, as THIS job's user (runner). So the operator has the job's full context - workspace,
+# env, secrets available to the job, files - which is the whole point, and also why the token must be
+# treated as "control of this job": see the repo README's security note.
 
 inputs:
   relay-url:
     description: >-
-      The relay's WebSocket base URL, e.g. wss://action-relay.develop.example.com/ws . The action
-      appends `?role=runner&session=<session>`.
-    required: true
+      The relay's WebSocket base URL, e.g. wss://relay.example.com/ws . The action appends
+      `?role=runner&session=<session>`.
+    required: false
   token:
     description: >-
-      The relay's shared token. Pass a repository secret. Without it the relay would accept a
-      connection from anyone who knows the URL, so the relay refuses a connection with no/wrong token.
-    required: true
+      The relay's shared token. Pass a repository secret. The relay refuses a connection with no/wrong
+      token. Ignored when `stop` is true.
+    required: false
   session:
     description: >-
-      The session id the operator joins. Leave empty and the step uses the run id and attempt
-      (github.run_id-github.run_attempt), which is unique per run and readable from the run's URL.
-      (The context is NOT available in an input default, so that default is applied in the step's env,
-      below.) The operator must use the SAME id.
+      The session id the operator joins. Leave empty and the step uses the run id and attempt, which is
+      unique per run and readable from the run's URL. The operator must use the SAME id.
     required: false
     default: ''
   max-seconds:
     description: >-
-      Hard cap on how long the console may stay open. A forgotten session ends here rather than
-      holding a runner until the job timeout. 0 means the job timeout is the only cap (not advised).
+      Hard cap on the agent's lifetime; the background process is wrapped in `timeout` so a forgotten
+      console cannot outlive this. 0 means the job end is the only limit.
     required: false
     default: '3600'
+  stop:
+    description: >-
+      When "true", STOP a previously started agent for this session instead of starting one. Relay-url
+      and token are then not needed.
+    required: false
+    default: 'false'
 
 runs:
   using: 'composite'
   steps:
-    - name: attach the live control console
+    - name: start the live control agent (background) — or stop it
       shell: bash
       env:
         CONTROL_RELAY_URL: ${{ inputs.relay-url }}
@@ -64,25 +81,61 @@ runs:
         CONTROL_SESSION: ${{ inputs.session }}
         CONTROL_MAX_SECONDS: ${{ inputs.max-seconds }}
         CONTROL_DEFAULT_SESSION: ${{ github.run_id }}-${{ github.run_attempt }}
+        CONTROL_STOP: ${{ inputs.stop }}
       run: |
         set -euo pipefail
         # THE SESSION DEFAULTS TO THE RUN ID, which the operator can read from the run's URL.
         session="${CONTROL_SESSION:-$CONTROL_DEFAULT_SESSION}"
         export CONTROL_SESSION="$session"
+        pidfile="${RUNNER_TEMP:-/tmp}/control-agent.pid"
+        logfile="${RUNNER_TEMP:-/tmp}/control-agent.log"
 
-        script="$GITHUB_ACTION_PATH/lib/control_ws.py"
-        if [ ! -f "$script" ]; then
-          echo "control: $script is missing from the action checkout" >&2
-          exit 2
+        # ===== STOP MODE =====
+        if [ "${CONTROL_STOP:-false}" = "true" ]; then
+          if [ -f "$pidfile" ]; then
+            pid="$(cat "$pidfile")"
+            # the pid is the `timeout` wrapper; kill it and its process group
+            kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+            rm -f "$pidfile"
+            echo "control: stopped agent (pid $pid)"
+          else
+            echo "control: nothing to stop (no $pidfile)"
+          fi
+          exit 0
         fi
 
-        echo "control: session=$session relay=$CONTROL_RELAY_URL"
+        # ===== START MODE (daemon) =====
+        if [ -z "${CONTROL_RELAY_URL:-}" ] || [ -z "${CONTROL_TOKEN:-}" ]; then
+          echo "::error::control needs relay-url and token (or stop: true)"
+          exit 2
+        fi
+        script="$GITHUB_ACTION_PATH/lib/control_ws.py"
+        [ -f "$script" ] || { echo "control: $script missing" >&2; exit 2; }
 
-        # A HARD CAP VIA `timeout`, SO A FORGOTTEN CONSOLE CANNOT HOLD THE JOB. `timeout` sends TERM to
-        # the python, whose finally clause sends `bye`; the socket close ends the operator's side too.
+        # Don't start two agents for one session in the same job.
+        if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+          echo "control: agent already running (pid $(cat "$pidfile")), not starting another"
+          exit 0
+        fi
+
+        echo "control: starting daemon; session=$session relay=$CONTROL_RELAY_URL"
+        # SETSID = own session, survives this step's teardown (MEASURED). `timeout` = lifetime cap.
+        # stdout/stderr to a logfile; stdin from /dev/null so it never blocks on the runner.
         if [ "${CONTROL_MAX_SECONDS:-0}" -gt 0 ]; then
-          exec timeout --signal=TERM --kill-after=20s "${CONTROL_MAX_SECONDS}s" \
-            python3 "$script" "$CONTROL_RELAY_URL" "$CONTROL_TOKEN"
+          setsid timeout --signal=TERM --kill-after=20s "${CONTROL_MAX_SECONDS}s" \
+            python3 "$script" "$CONTROL_RELAY_URL" "$CONTROL_TOKEN" \
+            </dev/null >"$logfile" 2>&1 &
         else
-          exec python3 "$script" "$CONTROL_RELAY_URL" "$CONTROL_TOKEN"
+          setsid python3 "$script" "$CONTROL_RELAY_URL" "$CONTROL_TOKEN" \
+            </dev/null >"$logfile" 2>&1 &
+        fi
+        pid=$!
+        echo "$pid" > "$pidfile"
+        disown "$pid" 2>/dev/null || true
+        sleep 2
+        if kill -0 "$pid" 2>/dev/null; then
+          echo "control: agent running in the background (pid $pid); log: $logfile"
+          echo "          operator session: $session"
+        else
+          echo "::error::control agent exited immediately; log:"; cat "$logfile" || true; exit 1
         fi

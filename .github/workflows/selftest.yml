@@ -83,11 +83,10 @@ jobs:
           echo "log-stream propagated the exit code, as it should"
 
   control:
-    # THE LIVE CONSOLE, TESTED AGAINST THE REAL RELAY. The runner side runs in the background; the
-    # operator side (control_cli.py) sends a command and we assert its output. That exercises the whole
-    # path - public wss -> edge -> relay -> forwarded frame -> executed -> streamed back - which is the
-    # only thing this action exists to do. If the relay secret is not configured (a fork), the first
-    # step exits 0 with a notice and the rest are skipped by `hashFiles`-free guards below.
+    # THE DAEMON CONSOLE, TESTED ACROSS REAL STEP BOUNDARIES. Step 1 starts the agent via the ACTION and
+    # returns at once; step 2 does ordinary work; step 3 drives the SAME job from the operator side and
+    # asserts the command ran; step 4 stops it. That proves the thing this action now exists for: the
+    # console is alive for the whole job while the job keeps working - not just for one blocking step.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -104,38 +103,52 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: run a command through the relay and check its output
+      - name: step 1 - start the console (this step RETURNS immediately)
+        if: steps.cfg.outputs.skip == 'false'
+        id: start
+        uses: ./control
+        with:
+          relay-url: wss://relay.example.com/ws
+          token: ${{ secrets.CONTROL_RELAY_TOKEN }}
+          max-seconds: "600"
+
+      - name: step 2 - the job keeps working while the console runs
+        if: steps.cfg.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          echo "ordinary work runs here; the agent is in the background"
+          sleep 1
+          # the agent process must still be alive AFTER this step started, i.e. it survived step 1
+          pidfile="${RUNNER_TEMP:-/tmp}/control-agent.pid"
+          test -f "$pidfile" || { echo "no pidfile"; exit 1; }
+          kill -0 "$(cat "$pidfile")" && echo "agent is alive between steps" || { echo "agent died"; exit 1; }
+
+      - name: step 3 - drive the job from outside, through the relay
         if: steps.cfg.outputs.skip == 'false'
         env:
           CONTROL_RELAY_TOKEN: ${{ secrets.CONTROL_RELAY_TOKEN }}
-        # ONE STEP, BOTH SIDES. THE RUNNER SIDE MUST NOT OUTLIVE ITS STEP: GitHub Actions kills a step's
-        # background processes when the step ends, so a `control_ws.py &` started in a previous step is
-        # already dead by the time the operator's step runs. The real action has no such problem - it is
-        # ONE step that blocks while the operator drives it - so this selftest puts both sides in one
-        # step, which is the honest shape of "the runner side is alive while the operator talks".
         run: |
           set -euo pipefail
           session="selftest-${{ github.run_id }}-${{ github.run_attempt }}"
-          echo "session=$session"
-          export CONTROL_SESSION="$session"
-          nohup python3 ./control/lib/control_ws.py \
-            "wss://relay.example.com/ws" "$CONTROL_RELAY_TOKEN" > console.log 2>&1 &
-          runner_pid=$!
-          # give it a moment to reach the public edge, then drive it; the CLI ALSO waits for presence.
-          sleep 2
           out=$(python3 ./control/lib/control_cli.py \
             --url "wss://relay.example.com/ws" \
             --token "$CONTROL_RELAY_TOKEN" --session "$session" \
-            --exec "echo CONTROL_SELFTEST_OK; uname -s" 2>&1) || true
-          kill "$runner_pid" 2>/dev/null || true
+            --exec "echo CONTROL_DAEMON_OK; uname -s" 2>&1) || true
           echo "$out"
-          if ! grep -q "CONTROL_SELFTEST_OK" <<<"$out"; then
-            echo "::error::the operator's command did not reach the runner"; cat console.log; exit 1
+          if ! grep -q "CONTROL_DAEMON_OK" <<<"$out"; then
+            echo "::error::the operator's command did not reach the runner from a LATER step"; exit 1
           fi
           if ! grep -q "Linux" <<<"$out"; then
-            echo "::error::the command did not run on the runner"; cat console.log; exit 1
+            echo "::error::the command did not run on the runner"; exit 1
           fi
-          echo "control relayed a command in and its output back, as it should"
+          echo "the daemon console relayed a command into a LATER step's job, as it should"
+
+      - name: step 4 - stop the console
+        if: always() && steps.cfg.outputs.skip == 'false'
+        uses: ./control
+        with:
+          stop: "true"
+          session: selftest-${{ github.run_id }}-${{ github.run_attempt }}
 
   oci-roundtrip:
     runs-on: ubuntu-24.04
