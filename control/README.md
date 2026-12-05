@@ -6,25 +6,32 @@ steps that were written before the job started" and "look around in the job whil
 
 ## Using it
 
-You need two things from whoever operates the console: a **cftunnel address** and, if you run an
-operator, a **token**. Put the address in a repository secret, never in a file.
+The workflow must be **manual** (`workflow_dispatch`) and must declare a **required `name` input**: the
+action reads that input and refuses to run on any other event, or with an empty name. So a schedule or
+push can never open a console, and a dispatch cannot forget the name.
 
 ```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      name: { description: "console name the operator joins", required: true }
+
+# ...
 - uses: easydev-org/easyactions/control@main
   with:
-    relay-url: ${{ secrets.CONTROL_RELAY_URL }}   # the cftunnel address you were given
-    name: ${{ github.run_id }}                     # REQUIRED; the name the operator reaches you by
+    relay-url: ${{ secrets.CONTROL_RELAY_URL }}   # the cftunnel address you were given (a secret)
     max-seconds: "3600"
 ```
 
-This step **returns at once**: it starts a small agent in the background that stays connected for the
-rest of the job, while your own steps keep running. Add `- run: sleep 3600` after it if you want the
+Do **not** pass `name:` in `with:` - it is taken from the dispatch input, so a person must type it each
+time. This step **returns at once**: it starts a small agent in the background that stays connected for
+the rest of the job, while your own steps keep running. Add `- run: sleep 3600` after it if you want the
 job to wait for the operator.
 
-- **`name` is required.** It is the name the operator uses to reach this job. A name is owned by the
-  first agent that claims it: if another agent already holds it, **this step fails and the job stops** -
-  a taken name never silently runs with no console. The same agent reconnecting keeps its name.
-- **Stop early**: call the action with `stop: "true"` and the same `name`.
+- **A name is owned by the first agent that claims it.** A different agent claiming it **fails the step
+  and stops the job** - a taken name never silently runs with no console. The same agent reconnecting
+  keeps it.
+- **Stop early**: dispatch the same workflow and call the action with `stop: "true"`.
 
 ## Binding a service to a public name (optional)
 

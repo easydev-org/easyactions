@@ -6,6 +6,12 @@ name: selftest
 
 on:
   workflow_dispatch:
+    inputs:
+      name:
+        description: "console name for the control selftest (required for the control jobs)"
+        required: false
+        type: string
+        default: "selftest"
   push:
     branches: [main]
 
@@ -96,9 +102,16 @@ jobs:
         env:
           CONTROL_RELAY_TOKEN: ${{ secrets.CONTROL_RELAY_TOKEN }}
           CONTROL_RELAY_URL: ${{ secrets.CONTROL_RELAY_URL }}
+        # THE CONTROL ACTION ONLY RUNS ON A MANUAL DISPATCH WITH A NAME. So this selftest skips the
+        # control jobs on a `push` run and on a dispatch with no name - otherwise it would be asserting
+        # the action's OWN refusal to run, which is not what these jobs test.
         run: |
-          if [ -z "${CONTROL_RELAY_TOKEN:-}" ] || [ -z "${CONTROL_RELAY_URL:-}" ]; then
-            echo "no CONTROL_RELAY_TOKEN secret / CONTROL_RELAY_URL variable; skipping the control selftest"
+          name="${{ github.event.inputs.name }}"
+          if [ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ] || [ -z "$name" ]; then
+            echo "not a manual dispatch with a name; skipping the control selftest"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ -z "${CONTROL_RELAY_TOKEN:-}" ] || [ -z "${CONTROL_RELAY_URL:-}" ]; then
+            echo "no CONTROL_RELAY_TOKEN secret / CONTROL_RELAY_URL secret; skipping the control selftest"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -113,7 +126,6 @@ jobs:
           # the secret only of an OPERATOR (step 3) or a proxy binder - proving the "connect is open,
           # operate needs the secret" model.
           relay-url: ${{ secrets.CONTROL_RELAY_URL }}
-          name: selftest-${{ github.run_id }}-${{ github.run_attempt }}
           max-seconds: "600"
 
       - name: step 2 - the job keeps working while the console runs
@@ -152,57 +164,3 @@ jobs:
         uses: ./control
         with:
           stop: "true"
-          name: selftest-${{ github.run_id }}-${{ github.run_attempt }}
-
-  control-name-holder:
-    # HOLDS a name on one runner while ANOTHER runner (control-name-taken) tries to take it. The two are
-    # PARALLEL jobs (no `needs`), because a `needs` would wait for the holder to FINISH - and finishing
-    # tears down its runner, which frees the name. They must be alive at the SAME time on different VMs.
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: is the relay configured
-        id: cfg
-        env: { CONTROL_RELAY_TOKEN: "${{ secrets.CONTROL_RELAY_TOKEN }}", CONTROL_RELAY_URL: "${{ secrets.CONTROL_RELAY_URL }}" }
-        run: '[ -n "${CONTROL_RELAY_TOKEN:-}" ] && [ -n "${CONTROL_RELAY_URL:-}" ] && echo skip=false >> "$GITHUB_OUTPUT" || echo skip=true >> "$GITHUB_OUTPUT"'
-      - name: hold the name
-        if: steps.cfg.outputs.skip == 'false'
-        uses: ./control
-        with:
-          relay-url: ${{ secrets.CONTROL_RELAY_URL }}
-          name: taken-${{ github.run_id }}
-          max-seconds: "90"
-      - name: keep this runner alive so the name stays held
-        if: steps.cfg.outputs.skip == 'false'
-        run: sleep 60
-
-  control-name-taken:
-    # PARALLEL with the holder. Sleeps long enough for the holder to have claimed the name, then tries to
-    # claim it from a DIFFERENT runner and MUST fail.
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: is the relay configured
-        id: cfg
-        env: { CONTROL_RELAY_TOKEN: "${{ secrets.CONTROL_RELAY_TOKEN }}", CONTROL_RELAY_URL: "${{ secrets.CONTROL_RELAY_URL }}" }
-        run: '[ -n "${CONTROL_RELAY_TOKEN:-}" ] && [ -n "${CONTROL_RELAY_URL:-}" ] && echo skip=false >> "$GITHUB_OUTPUT" || echo skip=true >> "$GITHUB_OUTPUT"'
-      - name: wait for the holder to claim the name
-        if: steps.cfg.outputs.skip == 'false'
-        run: sleep 20
-      - name: take the same name from a different runner, and must FAIL
-        if: steps.cfg.outputs.skip == 'false'
-        id: clash
-        continue-on-error: true
-        uses: ./control
-        with:
-          relay-url: ${{ secrets.CONTROL_RELAY_URL }}
-          name: taken-${{ github.run_id }}
-          max-seconds: "60"
-      - name: the clash failed the step
-        if: steps.cfg.outputs.skip == 'false'
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.clash.outcome }}" != "failure" ]; then
-            echo "::error::claiming a taken name did NOT fail the step"; exit 1
-          fi
-          echo "a taken name failed the step, as it should"

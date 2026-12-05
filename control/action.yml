@@ -14,10 +14,24 @@ branding:
 # the WHOLE JOB - from this step until the job ends - WHILE the job's own steps keep running. A console
 # that blocked its step would only live as long as that step, and would stop the job from doing work.
 #
+# = MANUAL TRIGGER ONLY, AND A NAME ON EVERY DISPATCH ======================================
+#
+# The workflow using this action MUST be `workflow_dispatch` and MUST declare a required `name` input:
+#
+#     on:
+#       workflow_dispatch:
+#         inputs:
+#           name: { description: "console name", required: true }
+#     ...
+#     - uses: easydev-org/easyactions/control@main
+#       with: { relay-url: ${{ secrets.CONTROL_RELAY_URL }} }
+#
+# The action reads that dispatch input itself and refuses to run on any other event, or with an empty
+# name - so a push/schedule can never open a console, and a dispatch cannot forget the name. Do NOT pass
+# `name:` in `with:`; it is taken from the dispatch so a person must type it each time.
+#
 # If you WANT the job to sit still while an operator works, add a `sleep` step after this one:
 #
-#     - uses: easydev-org/easyactions/control@main
-#       with: { relay-url: ${{ secrets.CONTROL_RELAY_URL }}, name: ${{ github.run_id }} }
 #     - run: sleep 3600        # hold the job open; the agent is already running in the background
 #
 # = HOW "DAEMON" IS ACHIEVED ===============================================================
@@ -29,10 +43,10 @@ branding:
 # = STOPPING ===============================================================================
 #
 # Job end tears down the runner and the agent with it. To stop it EARLY (a long job, a sensitive tail),
-# call the same action nowhere and instead run the stop recipe it leaves behind:
+# dispatch the same workflow again and run the stop recipe it leaves behind:
 #
 #     - uses: easydev-org/easyactions/control@main
-#       with: { stop: "true", name: ${{ github.run_id }} }
+#       with: { stop: "true" }
 #
 # = WHERE THE AGENT RUNS ===================================================================
 #
@@ -43,11 +57,12 @@ branding:
 inputs:
   name:
     description: >-
-      REQUIRED. The name this console claims on the relay; an operator reaches it by this name (it is
-      the session id). The name is OWNED by the first agent that claims it: if another agent already
-      holds it, this action FAILS immediately and the job's remaining steps do not run. The same agent
-      reconnecting keeps its name.
-    required: true
+      DO NOT SET THIS IN THE WORKFLOW. The name this console claims is taken from the manual dispatch's
+      own `name` input (the run's `inputs.name`), so the person dispatching must type it every time - it
+      cannot be hardcoded here. A name is owned by the first agent that claims it; a different agent
+      claiming it FAILS the job. This input is kept only as a cross-check and is normally left empty.
+    required: false
+    default: ''
   relay-url:
     description: >-
       The cftunnel address you were given (a wss:// URL). Read it from a repository secret (for example
@@ -85,6 +100,38 @@ runs:
         CONTROL_STOP: ${{ inputs.stop }}
       run: |
         set -euo pipefail
+        # = MANUAL TRIGGER ONLY, AND THE NAME MUST COME FROM THE DISPATCH =====================
+        #
+        # An action cannot stop a workflow from being TRIGGERED (that happens before any step runs),
+        # but it can refuse to do anything unless the run was started BY HAND and the operator typed a
+        # name this time. Both are enforced here, fail-closed: a non-dispatch run, or a dispatch with no
+        # name input, FAILS before a console exists.
+        #
+        #   the event must be workflow_dispatch. A push/schedule/pull_request run is refused outright,
+        #   so this action can never be the thing a scheduled job silently exposes.
+        #   the name must arrive as the workflow's OWN dispatch input `inputs.name`. Reading it from the
+        #   event payload (not from the action's `with:`) means the person dispatching MUST fill it in -
+        #   it cannot be hardcoded in the workflow file.
+        if [ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ]; then
+          echo "::error::this action only runs on a manual trigger (workflow_dispatch); GITHUB_EVENT_NAME=${GITHUB_EVENT_NAME:-unset}"
+          exit 2
+        fi
+        dispatch_name=""
+        if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "${GITHUB_EVENT_PATH}" ]; then
+          dispatch_name="$(python3 -c 'import json,os,sys; d=json.load(open(os.environ["GITHUB_EVENT_PATH"])); print((d.get("inputs") or {}).get("name",""))' 2>/dev/null || true)"
+        fi
+        if [ -z "$dispatch_name" ]; then
+          echo "::error::this action requires a 'name' input on the manual dispatch (the run's dispatch inputs.name was empty)"
+          exit 2
+        fi
+        # THE DISPATCH INPUT IS THE SOURCE OF TRUTH: whatever the action's own `name:` was set to, an
+        # operator's typed value wins, so a workflow cannot pre-fill it. Keep them consistent if both
+        # are present.
+        if [ -n "${CONTROL_NAME:-}" ] && [ "${CONTROL_NAME}" != "$dispatch_name" ]; then
+          echo "::warning::action name '$CONTROL_NAME' differs from the dispatch name '$dispatch_name'; using the dispatch name"
+        fi
+        CONTROL_NAME="$dispatch_name"
+        export CONTROL_NAME
         # THE NAME IS REQUIRED; it is the session id an operator joins. Also the pidfile/logfile name
         # carries it so two agents with different names in one job do not collide.
         session="${CONTROL_NAME:-}"
