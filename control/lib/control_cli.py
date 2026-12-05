@@ -32,11 +32,11 @@ import sys
 import time
 
 # Reuse the exact WebSocket client the runner side uses, so there is one implementation of the wire.
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "control", "lib"))
-try:
-    from control_ws import WS  # type: ignore
-except Exception:  # when run from a flat checkout
-    from control_ws import WS  # type: ignore
+# control_ws.py sits BESIDE this file (both in control/lib), so the directory of THIS file is enough.
+import os as _os
+import sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+from control_ws import WS  # type: ignore  # noqa: E402
 
 
 def main(argv=None) -> int:
@@ -52,6 +52,39 @@ def main(argv=None) -> int:
     ws = WS(url, a.token)
     cid = 0
     pending = 0
+    runner_ready = False
+
+    def wait_runner(timeout: float = 30.0) -> None:
+        """Read frames until the relay says a runner is attached, so a command is not sent into the void.
+
+        THE RELAY ONLY FORWARDS WHEN BOTH SIDES EXIST. A command sent before the runner joins would be
+        dropped, which reads as 'the action did nothing'. So the operator waits for the presence frame
+        first - the runner connects to the public edge, which can take a few seconds after the step
+        starts it.
+        """
+        nonlocal runner_ready
+        import time as _t
+        deadline = _t.time() + timeout
+        for opcode, payload in ws.frames():
+            try:
+                msg = json.loads(payload.decode())
+            except Exception:
+                continue
+            t = msg.get("type")
+            if t == "state" and msg.get("data", {}).get("runner"):
+                runner_ready = True
+                print("\033[90m[runner connected]\033[0m", flush=True)
+                return
+            if t == "ready":
+                runner_ready = True
+                print("\033[90m[runner ready pid=%s cwd=%s]\033[0m"
+                      % (msg.get("pid"), msg.get("cwd")), flush=True)
+                return
+            if t == "attached":
+                print("\033[90m[attached as operator]\033[0m", flush=True)
+            if _t.time() > deadline:
+                raise SystemExit("control: no runner joined session %r within %.0fs"
+                                 % (a.session, timeout))
 
     def send(line: str) -> None:
         nonlocal cid, pending
@@ -62,7 +95,7 @@ def main(argv=None) -> int:
 
     def pump(until_idle: bool) -> None:
         """Read frames and print results; when until_idle, return once all sent commands answered."""
-        nonlocal pending
+        nonlocal pending, runner_ready
         for opcode, payload in ws.frames():
             try:
                 msg = json.loads(payload.decode())
@@ -77,9 +110,12 @@ def main(argv=None) -> int:
                 if until_idle and pending <= 0:
                     return
             elif t == "state":
-                print("\033[90m[runner %s]\033[0m" % ("connected" if msg.get("data", {}).get("runner")
-                                                      else "NOT connected"), flush=True)
+                r = msg.get("data", {}).get("runner")
+                runner_ready = bool(r)
+                print("\033[90m[runner %s]\033[0m" % ("connected" if r else "NOT connected"),
+                      flush=True)
             elif t == "ready":
+                runner_ready = True
                 print("\033[90m[runner ready pid=%s cwd=%s]\033[0m"
                       % (msg.get("pid"), msg.get("cwd")), flush=True)
             elif t == "bye":
@@ -89,6 +125,7 @@ def main(argv=None) -> int:
                 print("\033[90m[attached as operator]\033[0m", flush=True)
 
     try:
+        wait_runner()
         if a.lines:
             for line in a.lines:
                 send(line)
