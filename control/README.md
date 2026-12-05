@@ -52,6 +52,26 @@ The relay forwards frames **verbatim** — it never parses the payload — so th
 | runner → operator | `{"type":"bye"}` |
 | relay → either | `{"type":"attached","role":"..."}`, `{"type":"state","data":{"runner":true}}` |
 
+## Binding a service to a public subdomain (the `proxy` mode)
+
+Besides driving a job, the same relay can **publish a service running inside the job** at a public name.
+`serve_ws.py` connects OUT as a proxy runner for a name, then forwards every public request the relay
+sends it to a LOCAL target:
+
+```sh
+# inside the job (or a step): bind localhost:8080 as  https://svca.relay.example.com/
+python3 control/lib/serve_ws.py wss://relay.example.com/ws "$CONTROL_RELAY_TOKEN" svca http://localhost:8080
+# then, from anywhere:
+curl https://svca.relay.example.com/
+```
+
+The relay finds the runner by the first Host label (`svca`) and tunnels the request down that runner's
+WebSocket. ONE tunnel + ONE relay carry MANY such bindings — each is just another WebSocket, so hundreds
+of runners can each publish their own subdomain without their own tunnel.
+
+(Visitor subdomains terminate TLS at the edge box's Caddy with a free Let's Encrypt `*.relay` certificate,
+NOT at Cloudflare — Cloudflare's free SSL does not cover two-label names. See the `action-relay` repo.)
+
 ## Why a hand-rolled WebSocket client
 
 A hosted runner has `python3` but not `websocket-client`, and a `pip install` is a network dependency
