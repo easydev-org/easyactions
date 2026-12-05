@@ -154,8 +154,5 @@ jobs:
           pidfile="$(ls "${RUNNER_TEMP:-/tmp}"/control-agent-*.pid 2>/dev/null | head -1)"
           kill -0 "$(cat "$pidfile")" && echo "agent still running in a later step" || { echo "agent died"; exit 1; }
 
-      - name: step 4 - stop the console
-        if: always() && steps.cfg.outputs.skip == 'false'
-        uses: ./control
-        with:
-          stop: "true"
+      # NO step 4: there is no stop verb. The agent runs until the job ends (or max-seconds), which is
+      # the whole of "long-lived". The runner tears it down when the job finishes.

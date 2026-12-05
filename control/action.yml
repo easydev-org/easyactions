@@ -40,13 +40,11 @@ branding:
 # reach it (MEASURED: a `setsid sleep` survives to later steps; a bare `cmd &` does not). `timeout`
 # wraps it so a forgotten console still ends at max-seconds. `disown` keeps the shell from waiting.
 #
-# = STOPPING ===============================================================================
+# = NO STOP VERB ===========================================================================
 #
-# Job end tears down the runner and the agent with it. To stop it EARLY (a long job, a sensitive tail),
-# dispatch the same workflow again and run the stop recipe it leaves behind:
-#
-#     - uses: easydev-org/easyactions/control@main
-#       with: { stop: "true" }
+# There is no "stop" input and no stop frame: the console is LONG-LIVED. The agent runs until the job
+# ends (or max-seconds), and a step that wants the job to end just ends or fails. Ending the connection
+# is not a request to the other side - it is the connection ending.
 #
 # = WHERE THE AGENT RUNS ===================================================================
 #
@@ -74,23 +72,16 @@ inputs:
       console cannot outlive this. 0 means the job end is the only limit.
     required: false
     default: '3600'
-  stop:
-    description: >-
-      When "true", STOP a previously started agent for this name instead of starting one. Relay-url is
-      then not needed; the name is taken from the dispatch input.
-    required: false
-    default: 'false'
 
 runs:
   using: 'composite'
   steps:
-    - name: start the live control agent (background) — or stop it
+    - name: start the live control agent (background)
       shell: bash
       env:
         CONTROL_RELAY_URL: ${{ inputs.relay-url }}
         CONTROL_NAME: ${{ inputs.name }}
         CONTROL_MAX_SECONDS: ${{ inputs.max-seconds }}
-        CONTROL_STOP: ${{ inputs.stop }}
       run: |
         set -euo pipefail
         # = MANUAL TRIGGER ONLY, AND THE NAME MUST COME FROM THE DISPATCH =====================
@@ -135,23 +126,8 @@ runs:
         pidfile="${RUNNER_TEMP:-/tmp}/control-agent-$safe.pid"
         logfile="${RUNNER_TEMP:-/tmp}/control-agent-$safe.log"
 
-        # ===== STOP MODE =====
-        if [ "${CONTROL_STOP:-false}" = "true" ]; then
-          if [ -f "$pidfile" ]; then
-            pid="$(cat "$pidfile")"
-            # the pid is the `timeout` wrapper; kill it and its process group
-            kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
-            rm -f "$pidfile"
-            echo "control: stopped agent (pid $pid)"
-          else
-            echo "control: nothing to stop (no $pidfile)"
-          fi
-          exit 0
-        fi
-
-        # ===== START MODE (daemon) =====
         if [ -z "${CONTROL_RELAY_URL:-}" ]; then
-          echo "::error::control needs relay-url (or stop: true)"
+          echo "::error::control needs relay-url"
           exit 2
         fi
         if [ -z "${CONTROL_NAME:-}" ]; then

@@ -21,8 +21,10 @@ with the standard library only.
   operator -> runner   {"type":"cmd","id":"<n>","line":"<shell line>","cwd":"<optional>"}
   runner -> operator   {"type":"out","id":"<n>","stdout":"...","exit":<code>}
   runner -> operator   {"type":"ready","pid":<n>}          once, on connect
-  runner -> operator   {"type":"bye","reason":"..."}        on shutdown
   either -> either     {"type":"ping"} / the ws-level ping is answered by the pong below
+
+  There is NO `bye`/`stop`/`shutdown` frame: the channel is long-lived, and leaving it is just closing
+  the socket. Ending the console is not a request to the other side - it is the connection ending.
 
 The relay forwards frames verbatim and does not parse them, so this protocol can grow.
 """
@@ -272,10 +274,9 @@ def _serve(ws):
                 ws.send_text(json.dumps({"type": "pong"}))
         return ""
     finally:
-        try:
-            ws.send_text(json.dumps({"type": "bye"}))
-        except Exception:
-            pass
+        # CLOSE ONLY. There is no `bye` frame: nothing parses one (the relay forwards verbatim, the
+        # operator does not read it), and the agent has no "stop" semantics to announce. Closing the
+        # socket is the whole of "this connection ended"; the reconnect loop in main() handles a drop.
         ws.close()
 
 

@@ -31,7 +31,7 @@ job to wait for the operator.
 - **A name is owned by the first agent that claims it.** A different agent claiming it **fails the step
   and stops the job** - a taken name never silently runs with no console. The same agent reconnecting
   keeps it.
-- **Stop early**: dispatch the same workflow and call the action with `stop: "true"`.
+- **No stop verb**: the console is long-lived. The agent runs until the job ends (or `max-seconds`); ending the connection is not a request to the other side.
 
 ## What this repo provides, and what it does not
 
