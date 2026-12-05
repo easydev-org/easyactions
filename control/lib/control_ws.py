@@ -217,7 +217,6 @@ def main(argv=None) -> int:
             print("control: connecting to %s (session %s)" % (url, session), flush=True)
             ws = WS(url, token)
             ws.send_text(json.dumps({"type": "ready", "pid": os.getpid(), "cwd": os.getcwd()}))
-            print("control: attached; waiting for commands", flush=True)
             backoff = 1
             refused = _serve(ws)
             if refused:
@@ -236,8 +235,10 @@ def main(argv=None) -> int:
 def _serve(ws):
     """Read command frames and execute them on one connection, until it closes.
 
-    Returns a non-empty reason if the relay REFUSED this agent (the name is owned by another agent), so
-    main can stop instead of reconnecting into a fight over the name.
+    THE RELAY DECIDES whether this agent OWNS its name; the runner does not assume it. So 'attached' is
+    printed only WHEN THE RELAY SAYS SO (the `attached` frame), never on the bare TCP connect - otherwise
+    a refused agent would print 'attached' first and the action's gate would wrongly pass it. Returns a
+    non-empty reason if the relay REFUSED (the name belongs to another agent).
     """
     try:
         for opcode, payload in ws.frames():
@@ -249,6 +250,11 @@ def _serve(ws):
             t = msg.get("type")
             if t == "refused":
                 return (msg.get("data") or {}).get("reason", "name already owned")
+            if t == "attached":
+                # THE RELAY ACCEPTED US AS THE OWNER OF THE NAME. This is the line the action's gate
+                # waits for, so it must come only after this frame.
+                print("control: attached; waiting for commands", flush=True)
+                continue
             if t == "cmd":
                 cid = msg.get("id", "")
                 line = msg.get("line", "")

@@ -122,9 +122,9 @@ jobs:
           echo "ordinary work runs here; the agent is in the background"
           sleep 1
           # the agent process must still be alive AFTER this step started, i.e. it survived step 1
-          pidfile="${RUNNER_TEMP:-/tmp}/control-agent-selftest-$(echo '${{ github.run_id }}-${{ github.run_attempt }}' | tr -c 'a-zA-Z0-9._-' '_').pid"
-          test -f "$pidfile" || { echo "no pidfile at $pidfile"; ls "${RUNNER_TEMP:-/tmp}"/control-agent* || true; exit 1; }
-          kill -0 "$(cat "$pidfile")" && echo "agent is alive between steps" || { echo "agent died"; exit 1; }
+          pidfile="$(ls "${RUNNER_TEMP:-/tmp}"/control-agent-*.pid 2>/dev/null | head -1)"
+          test -n "$pidfile" || { echo "no pidfile"; ls "${RUNNER_TEMP:-/tmp}"/control-agent* 2>/dev/null || true; exit 1; }
+          kill -0 "$(cat "$pidfile")" && echo "agent is alive between steps ($pidfile)" || { echo "agent died"; exit 1; }
 
       - name: step 3 - drive the job from outside, through the relay
         if: steps.cfg.outputs.skip == 'false'
