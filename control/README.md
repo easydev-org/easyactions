@@ -1,50 +1,55 @@
-# control — a live console inside a running job
+# control — run the ghactrl agent inside a job
 
-`control` opens a **two-way channel into a running Actions job** and lets an operator outside GitHub
-run arbitrary commands in it and see the output immediately. It is the difference between "run the
-steps that were written before the job started" and "look around in the job while it runs".
+`control` runs **ghactrl-agent** in this job: it connects OUT to a `ghactrl-server`, adopts the job's
+registered git identity, serves a live control console to an operator, and can publish a local service
+under `<jobname>.<visitor domain>`. The step returns at once; the agent runs for the rest of the job.
 
 ## Using it
 
-The workflow must be **manual** (`workflow_dispatch`) and must declare a **required `name` input**: the
-action reads that input and refuses to run on any other event, or with an empty name. So a schedule or
-push can never open a console, and a dispatch cannot forget the name.
+The workflow must be **manual** and must declare three dispatch inputs — a `ghactrl-cli dispatch`
+fills them (it mints the secret from the server first):
 
 ```yaml
 on:
   workflow_dispatch:
     inputs:
-      name: { description: "console name the operator joins", required: true }
+      jobname: { required: true, type: string }  # console name + subdomain
+      secret:  { required: true, type: string }  # one-time secret, ~10 min, single use
+      server:  { required: true, type: string }  # wss://<relay>/ws
 
 # ...
 - uses: easydev-org/easyactions/control@main
   with:
-    relay-url: ${{ secrets.CONTROL_RELAY_URL }}   # the cftunnel address you were given (a secret)
-    max-seconds: "3600"
+    release: v0.0.1                 # the ghactrl release to take the agent binary from
+    proxy-target: ""                # optional: http://localhost:8080 to publish
 ```
 
-Do **not** pass `name:` in `with:` - it is taken from the dispatch input, so a person must type it each
-time. This step **returns at once**: it starts a small agent in the background that stays connected for
-the rest of the job, while your own steps keep running. Add `- run: sleep 3600` after it if you want the
-job to wait for the operator.
+Do **not** pass `jobname/secret/server` through `with:` — the action reads them from the DISPATCH
+INPUTS, so a push or schedule can never start a console and the secret cannot be hardcoded. The action
+refuses any non-dispatch event, or an empty jobname/secret/server.
 
-- **A name is owned by the first agent that claims it.** A different agent claiming it **fails the step
-  and stops the job** - a taken name never silently runs with no console. The same agent reconnecting
-  keeps it.
-- **No stop verb**: the console is long-lived. The agent runs until the job ends (or `max-seconds`); ending the connection is not a request to the other side.
+The step returns immediately; add `- run: sleep 3600` after it if you want the job to stay open while
+the operator works (otherwise the job ends and the agent stops).
 
-## What this repo provides, and what it does not
+## Driving it (operator)
 
-This repository is the **runner side only**: the `control` action, which connects a job to the relay and
-runs the commands it is sent. It has **no token input** and connects unauthenticated - whoever runs that
-workflow could otherwise extract a token and act as the operator.
+The operator uses `ghactrl-cli` (in the `ghactrl` repo), holding the server's operator key — **not** the
+one-time secret:
 
-The tools that **operate** the relay - the operator CLI that sends commands, and the proxy binder that
-publishes a job's service under a public name - are not here. They require the token and live with
-whoever runs the relay, because holding them is holding control.
+```sh
+ghactrl-cli dispatch --target myrepo --job myjob --user agent-A   # mints secret + dispatches
+ghactrl-cli operator --job myjob --exec "df -h"                   # run a command
+ghactrl-cli operator --job myjob --setproxy http://localhost:8080 # publish / re-point the service
+```
 
-## Requirements and design
+## Why the agent binary is downloaded, not Python
 
-Runs on a stock GitHub-hosted runner with `python3`; a control step returns at once and its agent lives
-for the rest of the job. The transport, hosting and edge details are not part of this action - they live
-with whoever runs the relay.
+`ghactrl-agent` is one static Go binary per platform. The action picks
+`ghactrl-agent-<os>-<arch>` from the ghactrl release for `$RUNNER_OS/$RUNNER_ARCH`, so the SAME action
+runs on Linux, macOS and Windows runners. The only platform difference is the shell the agent uses to
+run an operator's line; everything else (WebSocket, git identity, HTTP forwarding) is identical.
+
+## What this repo does NOT provide
+
+The **server** (`ghactrl-server`), the **operator CLI** (`ghactrl-cli`), and the deployment tooling all
+live in the `ghactrl` repo. This repo is only the runner-side action that downloads and runs the agent.
