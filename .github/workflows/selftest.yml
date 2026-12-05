@@ -95,7 +95,7 @@ jobs:
         id: cfg
         env:
           CONTROL_RELAY_TOKEN: ${{ secrets.CONTROL_RELAY_TOKEN }}
-          CONTROL_RELAY_URL: ${{ vars.CONTROL_RELAY_URL }}
+          CONTROL_RELAY_URL: ${{ secrets.CONTROL_RELAY_URL }}
         run: |
           if [ -z "${CONTROL_RELAY_TOKEN:-}" ] || [ -z "${CONTROL_RELAY_URL:-}" ]; then
             echo "no CONTROL_RELAY_TOKEN secret / CONTROL_RELAY_URL variable; skipping the control selftest"
@@ -112,7 +112,7 @@ jobs:
           # NO TOKEN: a control target only needs the public relay URL and a NAME. The relay requires
           # the secret only of an OPERATOR (step 3) or a proxy binder - proving the "connect is open,
           # operate needs the secret" model.
-          relay-url: ${{ vars.CONTROL_RELAY_URL }}
+          relay-url: ${{ secrets.CONTROL_RELAY_URL }}
           name: selftest-${{ github.run_id }}-${{ github.run_attempt }}
           max-seconds: "600"
 
@@ -135,7 +135,7 @@ jobs:
           set -euo pipefail
           session="selftest-${{ github.run_id }}-${{ github.run_attempt }}"
           out=$(python3 ./control/lib/control_cli.py \
-            --url "${{ vars.CONTROL_RELAY_URL }}" \
+            --url "${{ secrets.CONTROL_RELAY_URL }}" \
             --token "$CONTROL_RELAY_TOKEN" --session "$session" \
             --exec "echo CONTROL_DAEMON_OK; uname -s" 2>&1) || true
           echo "$out"
@@ -163,13 +163,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: is the relay configured
         id: cfg
-        env: { CONTROL_RELAY_TOKEN: "${{ secrets.CONTROL_RELAY_TOKEN }}", CONTROL_RELAY_URL: "${{ vars.CONTROL_RELAY_URL }}" }
+        env: { CONTROL_RELAY_TOKEN: "${{ secrets.CONTROL_RELAY_TOKEN }}", CONTROL_RELAY_URL: "${{ secrets.CONTROL_RELAY_URL }}" }
         run: '[ -n "${CONTROL_RELAY_TOKEN:-}" ] && [ -n "${CONTROL_RELAY_URL:-}" ] && echo skip=false >> "$GITHUB_OUTPUT" || echo skip=true >> "$GITHUB_OUTPUT"'
       - name: hold the name
         if: steps.cfg.outputs.skip == 'false'
         uses: ./control
         with:
-          relay-url: ${{ vars.CONTROL_RELAY_URL }}
+          relay-url: ${{ secrets.CONTROL_RELAY_URL }}
           name: taken-${{ github.run_id }}
           max-seconds: "90"
       - name: keep this runner alive so the name stays held
@@ -184,7 +184,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: is the relay configured
         id: cfg
-        env: { CONTROL_RELAY_TOKEN: "${{ secrets.CONTROL_RELAY_TOKEN }}", CONTROL_RELAY_URL: "${{ vars.CONTROL_RELAY_URL }}" }
+        env: { CONTROL_RELAY_TOKEN: "${{ secrets.CONTROL_RELAY_TOKEN }}", CONTROL_RELAY_URL: "${{ secrets.CONTROL_RELAY_URL }}" }
         run: '[ -n "${CONTROL_RELAY_TOKEN:-}" ] && [ -n "${CONTROL_RELAY_URL:-}" ] && echo skip=false >> "$GITHUB_OUTPUT" || echo skip=true >> "$GITHUB_OUTPUT"'
       - name: wait for the holder to claim the name
         if: steps.cfg.outputs.skip == 'false'
@@ -195,7 +195,7 @@ jobs:
         continue-on-error: true
         uses: ./control
         with:
-          relay-url: ${{ vars.CONTROL_RELAY_URL }}
+          relay-url: ${{ secrets.CONTROL_RELAY_URL }}
           name: taken-${{ github.run_id }}
           max-seconds: "60"
       - name: the clash failed the step

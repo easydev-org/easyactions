@@ -8,12 +8,12 @@ PROXY runner for a chosen name, and then forwards every public HTTP request the 
 LOCAL target (e.g. http://localhost:8080). The public side sees  https://<name>.relay.<domain>/  as if
 the service were on the internet.
 
-    runner:  python3 serve_ws.py wss://relay.example.com/ws TOKEN NAME http://localhost:8080
+    runner:  python3 serve_ws.py wss://THE-CFTUNNEL-ADDRESS TOKEN NAME http://localhost:8080
 
-    public:  curl https://<name>.relay.example.com/...
+    public:  curl https://<name>.<the given base>/...
 
-ONE relay + ONE tunnel carry MANY of these - the relay multiplexes by websocket, so hundreds of
-runners can each bind their own subdomain without their own tunnel.
+The far end multiplexes by websocket, so hundreds of
+runners can each bind their own name without their own setup.
 
 = THE FRAME (matches the relay) =========================================================
 

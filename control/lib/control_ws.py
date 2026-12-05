@@ -207,7 +207,7 @@ def main(argv=None) -> int:
     url = "%s%srole=%s&session=%s&inst=%s" % (
         base_url, sep, role, urllib.parse.quote(session), urllib.parse.quote(inst))
 
-    # RECONNECT FOREVER. The channel is the whole point, and both the relay and Cloudflare may drop an
+    # RECONNECT FOREVER. The channel is the whole point, and the far end may drop an
     # idle socket; the runner side must come back rather than leave the job with no console. Each
     # reconnect re-joins the same session with the SAME inst, which the relay pairs with the operator
     # again and recognises as this agent (not a stranger stealing the name).
