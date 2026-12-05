@@ -192,11 +192,14 @@ def run_line(line: str, cwd: str | None) -> tuple[str, int]:
 def main(argv=None) -> int:
     argv = argv or sys.argv[1:]
     if len(argv) < 1:
-        print("usage: control_ws.py <wss-url> [token]   (session from $CONTROL_SESSION; token only for an "
-              "operator/proxy, NOT for a control runner)", file=sys.stderr)
+        print("usage: control_ws.py <wss-url>   (session from $CONTROL_SESSION; this is the RUNNER side "
+              "and never uses a token)", file=sys.stderr)
         return 2
     base_url = argv[0]
-    token = argv[1] if len(argv) > 1 else ""
+    # THE RUNNER SIDE NEVER USES A TOKEN. This script is the side that is DRIVEN, so it must not hold the
+    # operator secret (someone we drive could extract it). The relay admits a runner without a token; an
+    # operator CLI has its own token flag. A token argument here is ignored on purpose.
+    token = ""
     session = os.environ.get("CONTROL_SESSION", "")
     # THE INSTANCE ID. It identifies THIS agent process across reconnects, so the relay lets the same
     # agent reclaim its own name but refuses a DIFFERENT agent claiming that name. It is stable for the

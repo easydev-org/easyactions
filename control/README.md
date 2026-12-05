@@ -43,16 +43,22 @@ base (the same cftunnel address's host family); ask the operator for a name.
 python3 control/lib/serve_ws.py "$CONTROL_RELAY_URL" "$CONTROL_RELAY_TOKEN" <name> http://localhost:8080
 ```
 
-## Who needs the token
+## The runner-side action takes NO secret
 
-| role | token | meaning |
-|---|---|---|
-| `runner` (control) | **not needed** | A job that wants to be driven: it connects with just the address and a name, and only runs what an authorised operator sends. |
-| `runner` + proxy | **required** | Publishing a service on a public name is privileged. |
-| `operator` | **required** | The role that sends commands. |
+The `control` **action** runs on the side that is *driven*, so it must never hold a token: whoever runs
+that workflow could otherwise extract it and act as an operator. The action has **no token input** and
+connects to the relay unauthenticated (the relay admits a runner without one). A job only needs the
+**address** and a **name**.
 
-So an adopting repository needs only the **cftunnel address** (a secret) and a **name**. The operator
-token stays with the operator.
+| | token |
+|---|---|
+| the `control` **action** (runner side) | **never** - it has no token input at all |
+| the **operator** CLI (`control_cli.py`) | required - it sends the commands |
+| `serve_ws.py` (proxy binder) | required - publishing a public name is privileged |
+
+So an adopting repository needs only the **cftunnel address** (a secret) and a **name**; the operator
+token never leaves the operator.
+
 
 ## Requirements and design
 

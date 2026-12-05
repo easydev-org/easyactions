@@ -68,12 +68,6 @@ inputs:
       The cftunnel address you were given (a wss:// URL). Read it from a repository secret (for example
       a secret named CONTROL_RELAY_URL); never commit it. The action appends the role and name.
     required: false
-  token:
-    description: >-
-      NOT required for a control runner (the common case). A job that only wants to be DRIVEN connects
-      with just relay-url; the relay requires the token only of an OPERATOR (who sends commands) or a
-      proxy binder (who publishes a subdomain). Leave empty to be a plain control target.
-    required: false
   max-seconds:
     description: >-
       Hard cap on the agent's lifetime; the background process is wrapped in `timeout` so a forgotten
@@ -82,8 +76,8 @@ inputs:
     default: '3600'
   stop:
     description: >-
-      When "true", STOP a previously started agent for this name instead of starting one. Relay-url and
-      token are then not needed; `name` is still required to know which agent to stop.
+      When "true", STOP a previously started agent for this name instead of starting one. Relay-url is
+      then not needed; the name is taken from the dispatch input.
     required: false
     default: 'false'
 
@@ -94,7 +88,6 @@ runs:
       shell: bash
       env:
         CONTROL_RELAY_URL: ${{ inputs.relay-url }}
-        CONTROL_TOKEN: ${{ inputs.token }}
         CONTROL_NAME: ${{ inputs.name }}
         CONTROL_MAX_SECONDS: ${{ inputs.max-seconds }}
         CONTROL_STOP: ${{ inputs.stop }}
@@ -182,12 +175,18 @@ runs:
         fi
 
         echo "control: claiming name '$session' on $CONTROL_RELAY_URL (inst $CONTROL_INST)"
+        # THE RUNNER SIDE NEVER HOLDS A TOKEN. A control runner is the side that is DRIVEN; giving it the
+        # operator secret would let the very party we are driving extract it and act as an operator. So
+        # the token is NOT an input and NOT passed here - the agent connects unauthenticated (the relay
+        # lets a runner in without a token; only an operator or proxy binder needs one). If a caller tries
+        # to smuggle CONTROL_TOKEN in via the environment anyway, it is scrubbed before launch.
+        unset CONTROL_TOKEN
         if [ "${CONTROL_MAX_SECONDS:-0}" -gt 0 ]; then
           setsid timeout --signal=TERM --kill-after=20s "${CONTROL_MAX_SECONDS}s" \
-            python3 "$script" "$CONTROL_RELAY_URL" "$CONTROL_TOKEN" \
+            python3 "$script" "$CONTROL_RELAY_URL" \
             </dev/null >"$logfile" 2>&1 &
         else
-          setsid python3 "$script" "$CONTROL_RELAY_URL" "$CONTROL_TOKEN" \
+          setsid python3 "$script" "$CONTROL_RELAY_URL" \
             </dev/null >"$logfile" 2>&1 &
         fi
         pid=$!
