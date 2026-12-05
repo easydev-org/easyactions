@@ -86,6 +86,11 @@ class WS:
             raise RuntimeError("websocket handshake failed: %s" % head.split("\r\n")[0])
         self._buf = resp.split(b"\r\n\r\n", 1)[1]
         self.send_lock = threading.Lock()
+        # THE HANDSHAKE HAS A TIMEOUT; THE SESSION DOES NOT. `create_connection(..., timeout=30)` also
+        # applied to every later recv, so an idle runner (no operator yet) raised 'read timed out' 30 s
+        # after attaching and the console died. A long-lived channel must block until a frame arrives or
+        # the peer closes, so the timeout is cleared once the handshake is done.
+        self.sock.settimeout(None)
 
     # send one text frame, masked (client requirement)
     def send_text(self, text: str) -> None:
@@ -191,11 +196,28 @@ def main(argv=None) -> int:
     sep = "&" if "?" in base_url else "?"
     url = "%s%srole=%s&session=%s" % (base_url, sep, role, urllib.parse.quote(session))
 
-    print("control: connecting to %s (session %s)" % (url, session), flush=True)
-    ws = WS(url, token)
-    ws.send_text(json.dumps({"type": "ready", "pid": os.getpid(), "cwd": os.getcwd()}))
-    print("control: attached; waiting for commands", flush=True)
+    # RECONNECT FOREVER. The channel is the whole point, and both the relay and Cloudflare may drop an
+    # idle socket; the runner side must come back rather than leave the job with no console. Each
+    # reconnect re-joins the same session, which the relay pairs with the operator again.
+    backoff = 1
+    while True:
+        try:
+            print("control: connecting to %s (session %s)" % (url, session), flush=True)
+            ws = WS(url, token)
+            ws.send_text(json.dumps({"type": "ready", "pid": os.getpid(), "cwd": os.getcwd()}))
+            print("control: attached; waiting for commands", flush=True)
+            backoff = 1
+            _serve(ws)
+        except (ConnectionError, OSError) as e:
+            print("control: connection ended (%s); reconnecting in %ds" % (e, backoff), flush=True)
+        except Exception:
+            traceback.print_exc()
+        time.sleep(backoff)
+        backoff = min(backoff * 2, 30)
 
+
+def _serve(ws) -> None:
+    """Read command frames and execute them on one connection, until it closes."""
     try:
         for opcode, payload in ws.frames():
             try:
@@ -209,25 +231,18 @@ def main(argv=None) -> int:
                 cwd = msg.get("cwd") or None
                 print("control: RUN [%s] %s" % (cid, line), flush=True)
                 out, code = run_line(line, cwd)
-                # stream the whole result (the operator's UI prints it); a very large output is trimmed
                 if len(out) > 2_000_000:
                     out = out[:2_000_000] + "\n...[truncated by control_ws]"
                 ws.send_text(json.dumps({"type": "out", "id": cid, "stdout": out, "exit": code}))
                 print("control: DONE [%s] exit=%d (%d bytes)" % (cid, code, len(out)), flush=True)
             elif msg.get("type") == "ping":
                 ws.send_text(json.dumps({"type": "pong"}))
-            # anything else is ignored: the relay may send presence frames
-    except (ConnectionError, OSError) as e:
-        print("control: connection ended: %s" % e, flush=True)
-    except Exception:
-        traceback.print_exc()
     finally:
         try:
             ws.send_text(json.dumps({"type": "bye"}))
         except Exception:
             pass
         ws.close()
-    return 0
 
 
 if __name__ == "__main__":
