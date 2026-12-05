@@ -198,13 +198,19 @@ def main(argv=None) -> int:
     base_url = argv[0]
     token = argv[1] if len(argv) > 1 else ""
     session = os.environ.get("CONTROL_SESSION", "")
+    # THE INSTANCE ID. It identifies THIS agent process across reconnects, so the relay lets the same
+    # agent reclaim its own name but refuses a DIFFERENT agent claiming that name. It is stable for the
+    # life of this process and unique per job-agent (the action sets it once per step).
+    inst = os.environ.get("CONTROL_INST", "")
     role = "runner"
     sep = "&" if "?" in base_url else "?"
-    url = "%s%srole=%s&session=%s" % (base_url, sep, role, urllib.parse.quote(session))
+    url = "%s%srole=%s&session=%s&inst=%s" % (
+        base_url, sep, role, urllib.parse.quote(session), urllib.parse.quote(inst))
 
     # RECONNECT FOREVER. The channel is the whole point, and both the relay and Cloudflare may drop an
     # idle socket; the runner side must come back rather than leave the job with no console. Each
-    # reconnect re-joins the same session, which the relay pairs with the operator again.
+    # reconnect re-joins the same session with the SAME inst, which the relay pairs with the operator
+    # again and recognises as this agent (not a stranger stealing the name).
     backoff = 1
     while True:
         try:
@@ -213,7 +219,12 @@ def main(argv=None) -> int:
             ws.send_text(json.dumps({"type": "ready", "pid": os.getpid(), "cwd": os.getcwd()}))
             print("control: attached; waiting for commands", flush=True)
             backoff = 1
-            _serve(ws)
+            refused = _serve(ws)
+            if refused:
+                # THE NAME IS TAKEN. Do NOT reconnect - a different agent owns this name, and retrying
+                # would only fight it. Exit non-zero so the step (and the job) stops here.
+                print("control: REFUSED: %s" % refused, flush=True)
+                return 3
         except (ConnectionError, OSError) as e:
             print("control: connection ended (%s); reconnecting in %ds" % (e, backoff), flush=True)
         except Exception:
@@ -222,8 +233,12 @@ def main(argv=None) -> int:
         backoff = min(backoff * 2, 30)
 
 
-def _serve(ws) -> None:
-    """Read command frames and execute them on one connection, until it closes."""
+def _serve(ws):
+    """Read command frames and execute them on one connection, until it closes.
+
+    Returns a non-empty reason if the relay REFUSED this agent (the name is owned by another agent), so
+    main can stop instead of reconnecting into a fight over the name.
+    """
     try:
         for opcode, payload in ws.frames():
             try:
@@ -231,7 +246,10 @@ def _serve(ws) -> None:
             except Exception:
                 ws.send_text(json.dumps({"type": "out", "id": "", "stdout": "bad frame", "exit": 1}))
                 continue
-            if msg.get("type") == "cmd":
+            t = msg.get("type")
+            if t == "refused":
+                return (msg.get("data") or {}).get("reason", "name already owned")
+            if t == "cmd":
                 cid = msg.get("id", "")
                 line = msg.get("line", "")
                 cwd = msg.get("cwd") or None
@@ -241,8 +259,9 @@ def _serve(ws) -> None:
                     out = out[:2_000_000] + "\n...[truncated by control_ws]"
                 ws.send_text(json.dumps({"type": "out", "id": cid, "stdout": out, "exit": code}))
                 print("control: DONE [%s] exit=%d (%d bytes)" % (cid, code, len(out)), flush=True)
-            elif msg.get("type") == "ping":
+            elif t == "ping":
                 ws.send_text(json.dumps({"type": "pong"}))
+        return ""
     finally:
         try:
             ws.send_text(json.dumps({"type": "bye"}))

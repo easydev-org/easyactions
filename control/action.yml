@@ -41,10 +41,17 @@ branding:
 # treated as "control of this job": see the repo README's security note.
 
 inputs:
+  name:
+    description: >-
+      REQUIRED. The name this console claims on the relay; an operator reaches it by this name (it is
+      the session id). The name is OWNED by the first agent that claims it: if another agent already
+      holds it, this action FAILS immediately and the job's remaining steps do not run. The same agent
+      reconnecting keeps its name.
+    required: true
   relay-url:
     description: >-
       The relay's WebSocket base URL, e.g. wss://relay.example.com/ws . The action appends
-      `?role=runner&session=<session>`.
+      `?role=runner&session=<name>&inst=<instance>`.
     required: false
   token:
     description: >-
@@ -52,12 +59,6 @@ inputs:
       with just relay-url; the relay requires the token only of an OPERATOR (who sends commands) or a
       proxy binder (who publishes a subdomain). Leave empty to be a plain control target.
     required: false
-  session:
-    description: >-
-      The session id the operator joins. Leave empty and the step uses the run id and attempt, which is
-      unique per run and readable from the run's URL. The operator must use the SAME id.
-    required: false
-    default: ''
   max-seconds:
     description: >-
       Hard cap on the agent's lifetime; the background process is wrapped in `timeout` so a forgotten
@@ -66,8 +67,8 @@ inputs:
     default: '3600'
   stop:
     description: >-
-      When "true", STOP a previously started agent for this session instead of starting one. Relay-url
-      and token are then not needed.
+      When "true", STOP a previously started agent for this name instead of starting one. Relay-url and
+      token are then not needed; `name` is still required to know which agent to stop.
     required: false
     default: 'false'
 
@@ -79,17 +80,20 @@ runs:
       env:
         CONTROL_RELAY_URL: ${{ inputs.relay-url }}
         CONTROL_TOKEN: ${{ inputs.token }}
-        CONTROL_SESSION: ${{ inputs.session }}
+        CONTROL_NAME: ${{ inputs.name }}
         CONTROL_MAX_SECONDS: ${{ inputs.max-seconds }}
-        CONTROL_DEFAULT_SESSION: ${{ github.run_id }}-${{ github.run_attempt }}
         CONTROL_STOP: ${{ inputs.stop }}
       run: |
         set -euo pipefail
-        # THE SESSION DEFAULTS TO THE RUN ID, which the operator can read from the run's URL.
-        session="${CONTROL_SESSION:-$CONTROL_DEFAULT_SESSION}"
-        export CONTROL_SESSION="$session"
-        pidfile="${RUNNER_TEMP:-/tmp}/control-agent.pid"
-        logfile="${RUNNER_TEMP:-/tmp}/control-agent.log"
+        # THE NAME IS REQUIRED; it is the session id an operator joins. Also the pidfile/logfile name
+        # carries it so two agents with different names in one job do not collide.
+        session="${CONTROL_NAME:-}"
+        if [ -z "$session" ]; then
+          echo "::error::control requires a name"; exit 2
+        fi
+        safe="$(printf '%s' "$session" | tr -c 'a-zA-Z0-9._-' '_')"
+        pidfile="${RUNNER_TEMP:-/tmp}/control-agent-$safe.pid"
+        logfile="${RUNNER_TEMP:-/tmp}/control-agent-$safe.log"
 
         # ===== STOP MODE =====
         if [ "${CONTROL_STOP:-false}" = "true" ]; then
@@ -110,22 +114,27 @@ runs:
           echo "::error::control needs relay-url (or stop: true)"
           exit 2
         fi
-        # THE TOKEN IS OPTIONAL HERE. A control runner is a JOB THAT WANTS TO BE DRIVEN; the relay lets
-        # any job dial out, and requires the token only of an OPERATOR or a proxy binder. So a plain
-        # adoption passes only relay-url. Passing a token anyway is harmless (the relay ignores it for a
-        # runner), but it is not needed and should not be shared for this role.
+        if [ -z "${CONTROL_NAME:-}" ]; then
+          echo "::error::control needs a name (the console's name on the relay)"
+          exit 2
+        fi
+        session="$CONTROL_NAME"
+        export CONTROL_SESSION="$session"
+        # THE INSTANCE ID identifies THIS agent across reconnects. It is unique per job-agent, so the
+        # relay lets this agent reclaim its own name but refuses a DIFFERENT agent that tries to claim
+        # it. Generated once here (run id + attempt + a random suffix) so a re-run is a different agent.
+        export CONTROL_INST="${GITHUB_RUN_ID:-run}-${GITHUB_RUN_ATTEMPT:-1}-$(head -c8 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+        # THE TOKEN IS OPTIONAL HERE (a control runner needs none; only an operator/proxy binder does).
         script="$GITHUB_ACTION_PATH/lib/control_ws.py"
         [ -f "$script" ] || { echo "control: $script missing" >&2; exit 2; }
 
-        # Don't start two agents for one session in the same job.
+        # Don't start two agents for one name in the same job.
         if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
-          echo "control: agent already running (pid $(cat "$pidfile")), not starting another"
+          echo "control: agent already running for this job (pid $(cat "$pidfile")), not starting another"
           exit 0
         fi
 
-        echo "control: starting daemon; session=$session relay=$CONTROL_RELAY_URL"
-        # SETSID = own session, survives this step's teardown (MEASURED). `timeout` = lifetime cap.
-        # stdout/stderr to a logfile; stdin from /dev/null so it never blocks on the runner.
+        echo "control: claiming name '$session' on $CONTROL_RELAY_URL (inst $CONTROL_INST)"
         if [ "${CONTROL_MAX_SECONDS:-0}" -gt 0 ]; then
           setsid timeout --signal=TERM --kill-after=20s "${CONTROL_MAX_SECONDS}s" \
             python3 "$script" "$CONTROL_RELAY_URL" "$CONTROL_TOKEN" \
@@ -137,10 +146,32 @@ runs:
         pid=$!
         echo "$pid" > "$pidfile"
         disown "$pid" 2>/dev/null || true
-        sleep 2
-        if kill -0 "$pid" 2>/dev/null; then
-          echo "control: agent running in the background (pid $pid); log: $logfile"
-          echo "          operator session: $session"
-        else
-          echo "::error::control agent exited immediately; log:"; cat "$logfile" || true; exit 1
-        fi
+
+        # = THE NAME CLAIM IS A HARD GATE ON THE WHOLE JOB ==================================
+        #
+        # Give the agent a few seconds to reach the relay and learn whether the name is free. If the
+        # relay REFUSES (another agent owns it), or the agent dies, this step FAILS - and a failed step
+        # stops the job, so no later step runs. That is the contract: a taken name is not a silent
+        # no-console, it is a stopped job.
+        for i in $(seq 1 15); do
+          if grep -q "control: REFUSED" "$logfile" 2>/dev/null; then
+            echo "::error::control name '$session' is already owned by another agent; stopping the job."
+            cat "$logfile" || true
+            kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+            rm -f "$pidfile"
+            exit 1
+          fi
+          if grep -q "control: attached" "$logfile" 2>/dev/null; then
+            echo "control: agent attached and running in the background (pid $pid); name '$session'"
+            echo "          log: $logfile"
+            exit 0
+          fi
+          if ! kill -0 "$pid" 2>/dev/null; then
+            echo "::error::control agent exited before attaching; log:"; cat "$logfile" || true
+            rm -f "$pidfile"; exit 1
+          fi
+          sleep 1
+        done
+        # No REFUSED and no attached within 15s: it may still be reaching the relay. Let it run (a slow
+        # edge is not a taken name), but say so.
+        echo "control: agent is up (pid $pid) but has not reported 'attached' yet; continuing. log: $logfile"

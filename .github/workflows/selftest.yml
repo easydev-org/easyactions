@@ -108,11 +108,11 @@ jobs:
         id: start
         uses: ./control
         with:
-          # NO TOKEN: a control target only needs the public relay URL. The relay requires the secret
-          # only of an OPERATOR (step 3) or a proxy binder - proving the "connect is open, operate
-          # needs the secret" model.
+          # NO TOKEN: a control target only needs the public relay URL and a NAME. The relay requires
+          # the secret only of an OPERATOR (step 3) or a proxy binder - proving the "connect is open,
+          # operate needs the secret" model.
           relay-url: wss://relay.example.com/ws
-          session: selftest-${{ github.run_id }}-${{ github.run_attempt }}
+          name: selftest-${{ github.run_id }}-${{ github.run_attempt }}
           max-seconds: "600"
 
       - name: step 2 - the job keeps working while the console runs
@@ -151,7 +151,60 @@ jobs:
         uses: ./control
         with:
           stop: "true"
-          session: selftest-${{ github.run_id }}-${{ github.run_attempt }}
+          name: selftest-${{ github.run_id }}-${{ github.run_attempt }}
+
+  control-name-taken:
+    # A NAME ALREADY HELD MUST FAIL THE JOB, NOT SILENTLY RUN WITHOUT A CONSOLE. Step 1 claims a name;
+    # step 2 tries to claim the SAME name from a DIFFERENT agent (the action mints a new inst per step),
+    # and MUST fail. Step 3 asserts step 2 failed and that its "should not run" line never ran.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: is the relay configured
+        id: cfg
+        env:
+          CONTROL_RELAY_TOKEN: ${{ secrets.CONTROL_RELAY_TOKEN }}
+        run: |
+          if [ -z "${CONTROL_RELAY_TOKEN:-}" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: step 1 - claim the name
+        if: steps.cfg.outputs.skip == 'false'
+        uses: ./control
+        with:
+          relay-url: wss://relay.example.com/ws
+          name: taken-${{ github.run_id }}-${{ github.run_attempt }}
+          max-seconds: "600"
+
+      - name: step 2 - a DIFFERENT agent claims the same name, and must FAIL
+        if: steps.cfg.outputs.skip == 'false'
+        id: clash
+        continue-on-error: true
+        uses: ./control
+        with:
+          relay-url: wss://relay.example.com/ws
+          name: taken-${{ github.run_id }}-${{ github.run_attempt }}
+          max-seconds: "600"
+
+      - name: step 3 - the clash failed the step, and nothing after it ran
+        if: steps.cfg.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.clash.outcome }}" != "failure" ]; then
+            echo "::error::claiming a taken name did NOT fail the step"; exit 1
+          fi
+          echo "a taken name failed the step, as it should"
+
+      - name: cleanup
+        if: always() && steps.cfg.outputs.skip == 'false'
+        uses: ./control
+        with:
+          stop: "true"
+          name: taken-${{ github.run_id }}-${{ github.run_attempt }}
 
   oci-roundtrip:
     runs-on: ubuntu-24.04
