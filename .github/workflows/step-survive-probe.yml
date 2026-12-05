@@ -1,0 +1,21 @@
+name: step-survive-probe
+on: { workflow_dispatch: {} }
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: step 1 - start detached things
+        run: |
+          set -x
+          docker run -d --name bgtest alpine:3.20 sh -c 'i=0; while true; do i=$((i+1)); echo $i > /tmp/tick; sleep 1; done'
+          setsid bash -c 'i=0; sleep 600' </dev/null >/tmp/setsid.log 2>&1 &
+          echo "started"; docker ps --format '{{.Names}} {{.Status}}'
+      - name: step 2 - are they still alive?
+        run: |
+          set -x
+          echo "=== docker container ==="; docker ps --format '{{.Names}} {{.Status}}' | grep bgtest && echo DOCKER_SURVIVED || echo DOCKER_DEAD
+          echo "=== setsid sleep ==="; pgrep -af "sleep 600" && echo SETSID_SURVIVED || echo SETSID_DEAD
+      - name: step 3 - control the container from a later step
+        run: |
+          docker exec bgtest sh -c 'echo STEP3_CAN_EXEC; wc -c < /tmp/tick'
+          docker rm -f bgtest
