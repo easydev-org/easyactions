@@ -50,8 +50,8 @@ inputs:
     required: true
   relay-url:
     description: >-
-      The cftunnel address you were given (a wss:// URL). Read it from a repository secret, e.g.
-      `${{ secrets.CONTROL_RELAY_URL }}`; never commit it. The action appends the role and name.
+      The cftunnel address you were given (a wss:// URL). Read it from a repository secret (for example
+      a secret named CONTROL_RELAY_URL); never commit it. The action appends the role and name.
     required: false
   token:
     description: >-
