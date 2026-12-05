@@ -119,12 +119,12 @@ jobs:
           echo "session=$session"
           export CONTROL_SESSION="$session"
           nohup python3 ./control/lib/control_ws.py \
-            "wss://redacted.example.net/ws" "$CONTROL_RELAY_TOKEN" > console.log 2>&1 &
+            "wss://relay.example.com/ws" "$CONTROL_RELAY_TOKEN" > console.log 2>&1 &
           runner_pid=$!
           # give it a moment to reach the public edge, then drive it; the CLI ALSO waits for presence.
           sleep 2
           out=$(python3 ./control/lib/control_cli.py \
-            --url "wss://redacted.example.net/ws" \
+            --url "wss://relay.example.com/ws" \
             --token "$CONTROL_RELAY_TOKEN" --session "$session" \
             --exec "echo CONTROL_SELFTEST_OK; uname -s" 2>&1) || true
           kill "$runner_pid" 2>/dev/null || true
