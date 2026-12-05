@@ -153,44 +153,50 @@ jobs:
           stop: "true"
           name: selftest-${{ github.run_id }}-${{ github.run_attempt }}
 
-  control-name-taken:
-    # A NAME ALREADY HELD MUST FAIL THE JOB, NOT SILENTLY RUN WITHOUT A CONSOLE. Step 1 claims a name;
-    # step 2 tries to claim the SAME name from a DIFFERENT agent (the action mints a new inst per step),
-    # and MUST fail. Step 3 asserts step 2 failed and that its "should not run" line never ran.
+  control-name-holder:
+    # HOLDS a name on a real runner, so another JOB can try to take it. Two control steps in ONE job
+    # share a pidfile and are "already running" (correct, but not a clash test); a clash is between two
+    # different runners, which is two jobs.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
       - name: is the relay configured
         id: cfg
-        env:
-          CONTROL_RELAY_TOKEN: ${{ secrets.CONTROL_RELAY_TOKEN }}
-        run: |
-          if [ -z "${CONTROL_RELAY_TOKEN:-}" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: step 1 - claim the name
+        env: { CONTROL_RELAY_TOKEN: "${{ secrets.CONTROL_RELAY_TOKEN }}" }
+        run: '[ -n "${CONTROL_RELAY_TOKEN:-}" ] && echo skip=false >> "$GITHUB_OUTPUT" || echo skip=true >> "$GITHUB_OUTPUT"'
+      - name: hold the name for 40s
         if: steps.cfg.outputs.skip == 'false'
         uses: ./control
         with:
           relay-url: wss://relay.example.com/ws
-          name: taken-${{ github.run_id }}-${{ github.run_attempt }}
-          max-seconds: "600"
+          name: taken-${{ github.run_id }}
+          max-seconds: "40"
+      - name: keep this job alive while the name is held
+        if: steps.cfg.outputs.skip == 'false'
+        run: sleep 25
 
-      - name: step 2 - a DIFFERENT agent claims the same name, and must FAIL
+  control-name-taken:
+    # A DIFFERENT runner (this job) tries to claim the name the holder job owns, and MUST fail.
+    needs: control-name-holder
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: is the relay configured
+        id: cfg
+        env: { CONTROL_RELAY_TOKEN: "${{ secrets.CONTROL_RELAY_TOKEN }}" }
+        run: '[ -n "${CONTROL_RELAY_TOKEN:-}" ] && echo skip=false >> "$GITHUB_OUTPUT" || echo skip=true >> "$GITHUB_OUTPUT"'
+      # the holder's agent has a 40s cap and its job lives 25s; by the time this runs the holder may
+      # still be alive. A short delay keeps them overlapping.
+      - name: take the same name from a different runner, and must FAIL
         if: steps.cfg.outputs.skip == 'false'
         id: clash
         continue-on-error: true
         uses: ./control
         with:
           relay-url: wss://relay.example.com/ws
-          name: taken-${{ github.run_id }}-${{ github.run_attempt }}
-          max-seconds: "600"
-
-      - name: step 3 - the clash failed the step, and nothing after it ran
+          name: taken-${{ github.run_id }}
+          max-seconds: "60"
+      - name: the clash failed the step
         if: steps.cfg.outputs.skip == 'false'
         run: |
           set -euo pipefail
@@ -198,13 +204,6 @@ jobs:
             echo "::error::claiming a taken name did NOT fail the step"; exit 1
           fi
           echo "a taken name failed the step, as it should"
-
-      - name: cleanup
-        if: always() && steps.cfg.outputs.skip == 'false'
-        uses: ./control
-        with:
-          stop: "true"
-          name: taken-${{ github.run_id }}-${{ github.run_attempt }}
 
   oci-roundtrip:
     runs-on: ubuntu-24.04
