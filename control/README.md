@@ -7,17 +7,18 @@ steps that were written before the job started" and "look around in the job whil
 ```yaml
 - uses: easydev-org/easyactions/control@main
   with:
-    relay-url: wss://action-relay.develop.example.com/ws
-    token: ${{ secrets.CONTROL_RELAY_TOKEN }}
-    # session defaults to <run_id>-<run_attempt>, which the run's URL already shows
-    max-seconds: "1800"
+    relay-url: wss://relay.example.com/ws
+    # NO token needed to be a control target. This step returns at once; the agent runs in the
+    # background for the rest of the job. Add `- run: sleep 3600` after it if you want the job to wait
+    # for an operator.
+    max-seconds: "3600"
 ```
 
-Then, from anywhere with the token:
+Then, from anywhere, an OPERATOR (who does need the token) drives it:
 
 ```sh
 python3 control_cli.py \
-  --url wss://action-relay.develop.example.com/ws \
+  --url wss://relay.example.com/ws \
   --token "$CONTROL_RELAY_TOKEN" \
   --session <run_id>-<run_attempt>
 # or one-shot:
@@ -85,9 +86,30 @@ frame out, an unmasked frame in, ping→pong, close. No third-party imports on e
 - The relay requires the token; a missing/wrong token is a 401 and a close, so a stranger who learns
   the URL cannot hijack a session.
 
+## Who needs the token: connect is open, operate needs the secret
+
+The relay is built so **anyone may CONNECT, only the operator may OPERATE**:
+
+| role | token | meaning |
+|---|---|---|
+| `runner` (control) | **not needed** | A job that wants to be driven. Anyone can add the action with just `relay-url`; the relay lets any job dial out, so no secret is handed around. On its own it can do nothing — it only runs what an authorised operator sends. |
+| `runner` + `proxy` | **required** | Publishing a name on our public domain (`<name>.relay.example.com`) is privileged. |
+| `operator` | **required** | The role that sends commands (the power to run anything in a job). No token, no operator connection. |
+
+So an adopting repo only needs the **public relay URL**; the **secret stays with us**. Measured:
+
+```
+runner          token=false -> ACCEPTED
+operator        token=false -> REJECTED
+operator        token=true  -> ACCEPTED
+runner+proxy    token=false -> REJECTED
+runner+proxy    token=true  -> ACCEPTED
+```
+
 ## Where the relay lives
 
-`action-relay` (Go, `github.com/gorilla/websocket`) deployed to the `develop` namespace with a
-Service on port 80, published by the cluster edge as `action-relay.develop.example.com`. Its image is
-`ghcr.io/easydev-org/action-relay`. The token is a cluster Secret (`action-relay-token`) and the same
-value is a repository secret (`CONTROL_RELAY_TOKEN`) in the repos that use this action.
+`action-relay` (Go, `github.com/gorilla/websocket`) runs on the edge box (`192.0.2.1`, systemd), with
+a Cloudflare tunnel for `relay.example.com` (runner side) and Caddy + a free LE `*.relay` certificate for
+`<name>.relay.example.com` (visitor side). See the `action-relay` repo's `deploy/`. The operator token is
+`/etc/action-relay.env` on the box and the repository secret `CONTROL_RELAY_TOKEN` wherever an operator
+runs.

@@ -48,8 +48,9 @@ inputs:
     required: false
   token:
     description: >-
-      The relay's shared token. Pass a repository secret. The relay refuses a connection with no/wrong
-      token. Ignored when `stop` is true.
+      NOT required for a control runner (the common case). A job that only wants to be DRIVEN connects
+      with just relay-url; the relay requires the token only of an OPERATOR (who sends commands) or a
+      proxy binder (who publishes a subdomain). Leave empty to be a plain control target.
     required: false
   session:
     description: >-
@@ -105,10 +106,14 @@ runs:
         fi
 
         # ===== START MODE (daemon) =====
-        if [ -z "${CONTROL_RELAY_URL:-}" ] || [ -z "${CONTROL_TOKEN:-}" ]; then
-          echo "::error::control needs relay-url and token (or stop: true)"
+        if [ -z "${CONTROL_RELAY_URL:-}" ]; then
+          echo "::error::control needs relay-url (or stop: true)"
           exit 2
         fi
+        # THE TOKEN IS OPTIONAL HERE. A control runner is a JOB THAT WANTS TO BE DRIVEN; the relay lets
+        # any job dial out, and requires the token only of an OPERATOR or a proxy binder. So a plain
+        # adoption passes only relay-url. Passing a token anyway is harmless (the relay ignores it for a
+        # runner), but it is not needed and should not be shared for this role.
         script="$GITHUB_ACTION_PATH/lib/control_ws.py"
         [ -f "$script" ] || { echo "control: $script missing" >&2; exit 2; }
 

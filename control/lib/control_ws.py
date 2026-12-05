@@ -70,10 +70,14 @@ class WS:
             "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\n"
             "Sec-WebSocket-Key: %s\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            "Authorization: Bearer %s\r\n"
-            "\r\n" % (path, host, key, token)
+            "Sec-WebSocket-Version: 13\r\n" % (path, host, key)
         )
+        # ONLY SEND THE AUTH HEADER WHEN THERE IS A TOKEN. A CONTROL runner connects WITHOUT one (the
+        # relay lets any job dial out so we can drive it; the token is required only of an OPERATOR or a
+        # proxy binder). An empty "Bearer " header is noise; omit it.
+        if token:
+            req += "Authorization: Bearer %s\r\n" % token
+        req += "\r\n"
         self.sock.sendall(req.encode())
         resp = b""
         while b"\r\n\r\n" not in resp:
@@ -187,10 +191,12 @@ def run_line(line: str, cwd: str | None) -> tuple[str, int]:
 
 def main(argv=None) -> int:
     argv = argv or sys.argv[1:]
-    if len(argv) < 2:
-        print("usage: control_ws.py <wss-url> <token>   (session from $CONTROL_SESSION)", file=sys.stderr)
+    if len(argv) < 1:
+        print("usage: control_ws.py <wss-url> [token]   (session from $CONTROL_SESSION; token only for an "
+              "operator/proxy, NOT for a control runner)", file=sys.stderr)
         return 2
-    base_url, token = argv[0], argv[1]
+    base_url = argv[0]
+    token = argv[1] if len(argv) > 1 else ""
     session = os.environ.get("CONTROL_SESSION", "")
     role = "runner"
     sep = "&" if "?" in base_url else "?"

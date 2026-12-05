@@ -108,8 +108,10 @@ jobs:
         id: start
         uses: ./control
         with:
+          # NO TOKEN: a control target only needs the public relay URL. The relay requires the secret
+          # only of an OPERATOR (step 3) or a proxy binder - proving the "connect is open, operate
+          # needs the secret" model.
           relay-url: wss://relay.example.com/ws
-          token: ${{ secrets.CONTROL_RELAY_TOKEN }}
           session: selftest-${{ github.run_id }}-${{ github.run_attempt }}
           max-seconds: "600"
 
