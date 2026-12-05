@@ -6,12 +6,6 @@ name: selftest
 
 on:
   workflow_dispatch:
-    inputs:
-      name:
-        description: "console name for the control selftest (required for the control jobs)"
-        required: false
-        type: string
-        default: "selftest"
   push:
     branches: [main]
 
