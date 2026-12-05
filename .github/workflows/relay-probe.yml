@@ -1,0 +1,17 @@
+name: relay-probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: dns + tcp + tls + http to the relay
+        run: |
+          set -x
+          getent hosts action-relay.develop.example.com || true
+          timeout 10 bash -c 'cat < /dev/null > /dev/tcp/action-relay.develop.example.com/443' && echo "TCP443 open" || echo "TCP443 FAIL"
+          curl -sv --max-time 15 https://action-relay.develop.example.com/healthz 2>&1 | tail -30 || true
+          echo "=== with proxy env cleared ==="
+          env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy curl -s --max-time 15 https://action-relay.develop.example.com/healthz -o - -w "\nhttp=%{http_code}\n" || true

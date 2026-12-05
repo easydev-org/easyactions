@@ -117,6 +117,7 @@ jobs:
           set -euo pipefail
           session="selftest-${{ github.run_id }}-${{ github.run_attempt }}"
           echo "session=$session"
+          export CONTROL_SESSION="$session"
           nohup python3 ./control/lib/control_ws.py \
             "wss://action-relay.develop.example.com/ws" "$CONTROL_RELAY_TOKEN" > console.log 2>&1 &
           runner_pid=$!
