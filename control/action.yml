@@ -149,11 +149,11 @@ runs:
 
         # = THE NAME CLAIM IS A HARD GATE ON THE WHOLE JOB ==================================
         #
-        # Give the agent a few seconds to reach the relay and learn whether the name is free. If the
-        # relay REFUSES (another agent owns it), or the agent dies, this step FAILS - and a failed step
-        # stops the job, so no later step runs. That is the contract: a taken name is not a silent
-        # no-console, it is a stopped job.
-        for i in $(seq 1 15); do
+        # Wait for the agent to reach the relay and learn its verdict. If the relay REFUSES (another
+        # agent owns the name), or the agent dies, or it never confirms 'attached' within the window,
+        # this step FAILS and the job stops. "Could not get a console" is a failure, not a silent pass -
+        # a control step that does not control anything should not let the job run on.
+        for i in $(seq 1 25); do
           if grep -q "control: REFUSED" "$logfile" 2>/dev/null; then
             echo "::error::control name '$session' is already owned by another agent; stopping the job."
             cat "$logfile" || true
@@ -172,6 +172,8 @@ runs:
           fi
           sleep 1
         done
-        # No REFUSED and no attached within 15s: it may still be reaching the relay. Let it run (a slow
-        # edge is not a taken name), but say so.
-        echo "control: agent is up (pid $pid) but has not reported 'attached' yet; continuing. log: $logfile"
+        echo "::error::control agent did not confirm attachment within 25s; stopping the job. log:"
+        cat "$logfile" || true
+        kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+        rm -f "$pidfile"
+        exit 1
