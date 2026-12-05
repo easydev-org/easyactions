@@ -5,12 +5,8 @@ jobs:
   probe:
     runs-on: ubuntu-24.04
     steps:
-      - name: tls vs plain, and a foreign relay, from the runner
+      - name: reach the cloudflare tunnel from a foreign runner
         run: |
           set -x
-          echo "=== https 443 (expected: reset) ==="
-          curl -s --max-time 12 https://action-relay.develop.example.com/healthz -w "\nhttp=%{http_code}\n" || echo "FAILED"
-          echo "=== http 80 (plain) ==="
-          curl -s --max-time 12 http://action-relay.develop.example.com/healthz -w "\nhttp=%{http_code}\n" || echo "FAILED"
-          echo "=== control: a known-foreign host for comparison ==="
-          curl -s --max-time 12 https://api.github.com -o /dev/null -w "github http=%{http_code}\n" || echo "github FAILED"
+          U="https://redacted.example.net"
+          curl -s --max-time 15 "$U/healthz" -w "\nhealthz http=%{http_code}\n" || echo FAILED
