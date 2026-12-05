@@ -40,8 +40,10 @@ inputs:
     required: true
   session:
     description: >-
-      The session id the operator joins. Defaults to `${{ github.run_id }}-${{ github.run_attempt }}`,
-      which is unique per run and enumerable from the Actions UI. The operator must use the SAME id.
+      The session id the operator joins. Leave empty and the step uses the run id and attempt
+      (github.run_id-github.run_attempt), which is unique per run and readable from the run's URL.
+      (The context is NOT available in an input default, so that default is applied in the step's env,
+      below.) The operator must use the SAME id.
     required: false
     default: ''
   max-seconds:
