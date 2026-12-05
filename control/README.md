@@ -108,7 +108,7 @@ runner+proxy    token=true  -> ACCEPTED
 
 ## Where the relay lives
 
-`action-relay` (Go, `github.com/gorilla/websocket`) runs on the edge box (`192.0.2.1`, systemd), with
+`action-relay` (Go, `github.com/gorilla/websocket`) runs on an edge box (systemd), with
 a Cloudflare tunnel for `relay.example.com` (runner side) and Caddy + a free LE `*.relay` certificate for
 `<name>.relay.example.com` (visitor side). See the `action-relay` repo's `deploy/`. The operator token is
 `/etc/action-relay.env` on the box and the repository secret `CONTROL_RELAY_TOKEN` wherever an operator

@@ -80,7 +80,7 @@ def main(argv=None) -> int:
         try:
             print("serve_ws: %s -> %s (via %s)" % (name, target, url), flush=True)
             ws = WS(url, token)
-            print("serve_ws: bound; public at https://%s.relay.example.com/" % name, flush=True)
+            print("serve_ws: bound; public at https://%s (see the relay visitor domain)" % name, flush=True)
             backoff = 1
             for opcode, payload in ws.frames():
                 try:

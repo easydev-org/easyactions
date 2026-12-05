@@ -16,7 +16,7 @@ The runner side uses `<github.run_id>-<github.run_attempt>` by default. Find tha
 
 = USAGE ================================================================================
 
-  control_cli.py --url wss://action-relay.develop.example.com/ws --token "$TOK" --session 123-1
+  control_cli.py --url wss://relay.example.com/ws --token "$TOK" --session 123-1
   control_cli.py ... --exec "df -h; nproc"        # run one line, print, exit
   control_cli.py ... --exec "df -h" --exec "id"   # several, in order
 
