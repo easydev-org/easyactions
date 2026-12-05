@@ -110,6 +110,7 @@ jobs:
         with:
           relay-url: wss://relay.example.com/ws
           token: ${{ secrets.CONTROL_RELAY_TOKEN }}
+          session: selftest-${{ github.run_id }}-${{ github.run_attempt }}
           max-seconds: "600"
 
       - name: step 2 - the job keeps working while the console runs
