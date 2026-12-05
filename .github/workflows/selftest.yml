@@ -145,7 +145,8 @@ jobs:
           CONTROL_RELAY_TOKEN: ${{ secrets.CONTROL_RELAY_TOKEN }}
         run: |
           set -euo pipefail
-          session="selftest-${{ github.run_id }}-${{ github.run_attempt }}"
+          # THE OPERATOR JOINS THE DISPATCH NAME - the same name the action read from inputs.name.
+          session="${{ github.event.inputs.name }}"
           out=$(python3 ./control/lib/control_cli.py \
             --url "${{ secrets.CONTROL_RELAY_URL }}" \
             --token "$CONTROL_RELAY_TOKEN" --session "$session" \
