@@ -84,7 +84,7 @@ if [ -z "$id" ]; then
     # point. An API outage must not turn into a failed leg.
     echo "log-stream: no check run; running the command without publishing" >&2
     set +e
-    sh -c "$command" > "$log" 2>&1
+    bash -c "$command" > "$log" 2>&1
     code=$?
     set -e
     cat "$log"
@@ -143,7 +143,11 @@ kill_tree() {
 child=0
 trap 'child=1; kill_tree "$pid"' TERM INT HUP
 
-sh -c "$command" > "$log" 2>&1 &
+# BASH, NOT SH, FOR THE COMMAND. Callers write their command the way a `run:` step is written - in bash
+# - and `set -o pipefail` (or `[[ ]]`, arrays) is a bash feature. `/bin/sh` is dash on the runner, which
+# rejects `set -o pipefail` with "Illegal option -o pipefail" and exits 2, so every caller using pipefail
+# failed even though the command itself was fine. MEASURED on the selftest. bash is on every runner.
+bash -c "$command" > "$log" 2>&1 &
 pid=$!
 
 while kill -0 "$pid" 2>/dev/null; do
